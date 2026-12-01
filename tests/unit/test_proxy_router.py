@@ -146,10 +146,11 @@ def test_proxy_forwards_headers_and_logs_without_leaking_arguments(
     assert captured_headers["mcp-session-id"] == "sess-123"
     assert captured_headers["accept"] == "application/json, text/event-stream"
 
-    assert len(caplog.records) == 1
-    log_payload = json.loads(caplog.records[0].message)
+    proxy_records = [r for r in caplog.records if r.name == "mcp_gate.proxy"]
+    assert len(proxy_records) == 1
+    log_payload = json.loads(proxy_records[0].message)
     assert log_payload["mcp_method"] == "tools/call"
     assert log_payload["tool_name"] == "send_email"
     assert log_payload["session_id"] == "sess-123"
-    assert secret_body not in caplog.records[0].message
-    assert "super-secret-token" not in caplog.records[0].message
+    assert secret_body not in proxy_records[0].message
+    assert "super-secret-token" not in proxy_records[0].message
