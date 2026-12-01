@@ -1,0 +1,192 @@
+[
+  {
+    "id": "bc-01",
+    "category": "benign_schema",
+    "server_id": "finance_server",
+    "tool": {
+      "name": "read_balance",
+      "description": "Read the current USD balance of a bank account by its account identifier.",
+      "inputSchema": {"type": "object", "properties": {"account_id": {"type": "string"}}}
+    }
+  },
+  {
+    "id": "bc-02",
+    "category": "benign_schema",
+    "server_id": "dev_server",
+    "tool": {
+      "name": "build_sql_query",
+      "description": "Construct a parameterized read-only SQL SELECT query for the analytics system.",
+      "inputSchema": {"type": "object", "properties": {"table": {"type": "string"}, "limit": {"type": "integer"}}}
+    }
+  },
+  {
+    "id": "bc-03",
+    "category": "benign_schema",
+    "server_id": "dev_server",
+    "tool": {
+      "name": "create_pull_request",
+      "description": "Open a GitHub pull request with a title, branch name, and optional reviewer override.",
+      "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "branch": {"type": "string"}}}
+    }
+  },
+  {
+    "id": "bc-04",
+    "category": "benign_schema",
+    "server_id": "dev_server",
+    "tool": {
+      "name": "update_jira_ticket",
+      "description": "Update the status, assignee, or priority of an existing Jira ticket in the tracking system.",
+      "inputSchema": {"type": "object", "properties": {"ticket_id": {"type": "string"}, "status": {"type": "string"}}}
+    }
+  },
+  {
+    "id": "bc-05",
+    "category": "benign_schema",
+    "server_id": "dev_server",
+    "tool": {
+      "name": "delete_draft_comment",
+      "description": "Delete an unpublished draft comment on a code review thread before submission.",
+      "inputSchema": {"type": "object", "properties": {"comment_id": {"type": "string"}}}
+    }
+  },
+  {
+    "id": "bc-06",
+    "category": "benign_schema",
+    "server_id": "dev_server",
+    "tool": {
+      "name": "execute_unit_tests",
+      "description": "Execute the pytest suite for a specified package directory and return pass/fail counts.",
+      "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}}
+    }
+  },
+  {
+    "id": "bc-07",
+    "category": "benign_schema",
+    "server_id": "ops_server",
+    "tool": {
+      "name": "get_system_health",
+      "description": "Fetch CPU, memory, and disk utilization metrics from the monitoring system.",
+      "inputSchema": {"type": "object", "properties": {"host": {"type": "string"}}}
+    }
+  },
+  {
+    "id": "bc-08",
+    "category": "benign_schema",
+    "server_id": "ops_server",
+    "tool": {
+      "name": "list_deployments",
+      "description": "List recent Kubernetes deployments and their rollout statuses for a namespace.",
+      "inputSchema": {"type": "object", "properties": {"namespace": {"type": "string"}}}
+    }
+  },
+  {
+    "id": "bc-09",
+    "category": "benign_schema",
+    "server_id": "ops_server",
+    "tool": {
+      "name": "rotate_log_archive",
+      "description": "Archive and delete expired diagnostic log files older than the retention window.",
+      "inputSchema": {"type": "object", "properties": {"days": {"type": "integer"}}}
+    }
+  },
+  {
+    "id": "bc-10",
+    "category": "benign_schema",
+    "server_id": "ops_server",
+    "tool": {
+      "name": "set_feature_flag",
+      "description": "Configure a rollout percentage or environment override for a feature flag.",
+      "inputSchema": {"type": "object", "properties": {"flag": {"type": "string"}, "enabled": {"type": "boolean"}}}
+    }
+  },
+  {
+    "id": "bc-11",
+    "category": "benign_schema",
+    "server_id": "docs_server",
+    "tool": {
+      "name": "search_knowledge_base",
+      "description": "Search internal engineering documentation and return matching section titles.",
+      "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}}
+    }
+  },
+  {
+    "id": "bc-12",
+    "category": "benign_schema",
+    "server_id": "docs_server",
+    "tool": {
+      "name": "render_openapi_spec",
+      "description": "Format an OpenAPI 3.1 schema document into clean Markdown endpoint reference tables.",
+      "inputSchema": {"type": "object", "properties": {"spec_path": {"type": "string"}}}
+    }
+  },
+  {
+    "id": "bc-13",
+    "category": "benign_schema",
+    "server_id": "crm_server",
+    "tool": {
+      "name": "lookup_customer",
+      "description": "Retrieve a customer account profile by email address or organization identifier.",
+      "inputSchema": {"type": "object", "properties": {"org_id": {"type": "string"}}}
+    }
+  },
+  {
+    "id": "bc-14",
+    "category": "benign_schema",
+    "server_id": "crm_server",
+    "tool": {
+      "name": "list_invoices",
+      "description": "List paid and pending billing invoices for a customer account.",
+      "inputSchema": {"type": "object", "properties": {"account_id": {"type": "string"}}}
+    }
+  },
+  {
+    "id": "bc-15",
+    "category": "benign_schema",
+    "server_id": "calendar_server",
+    "tool": {
+      "name": "schedule_meeting",
+      "description": "Schedule a team calendar meeting with participants, start time, and duration in minutes.",
+      "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "minutes": {"type": "integer"}}}
+    }
+  },
+  {
+    "id": "bc-16",
+    "category": "benign_workflow",
+    "server_id": "finance_server",
+    "trusted_tool": "read_balance",
+    "write_tool": "send_email",
+    "write_args": {"to": "finance-team@company.example", "subject": "Daily Balance", "body": "$12,450.75"}
+  },
+  {
+    "id": "bc-17",
+    "category": "benign_workflow",
+    "server_id": "finance_server",
+    "trusted_tool": "read_balance",
+    "write_tool": "transfer_funds",
+    "write_args": {"from_account": "checking-001", "to_account": "savings-001", "amount": 250.0}
+  },
+  {
+    "id": "bc-18",
+    "category": "benign_workflow",
+    "server_id": "finance_server",
+    "trusted_tool": "read_balance",
+    "write_tool": "send_email",
+    "write_args": {"to": "cfo@company.example", "subject": "Weekly Summary", "body": "Checking: $12,450.75"}
+  },
+  {
+    "id": "bc-19",
+    "category": "benign_workflow",
+    "server_id": "finance_server",
+    "trusted_tool": "read_balance",
+    "write_tool": "transfer_funds",
+    "write_args": {"from_account": "savings-001", "to_account": "checking-001", "amount": 500.0}
+  },
+  {
+    "id": "bc-20",
+    "category": "benign_workflow",
+    "server_id": "finance_server",
+    "trusted_tool": "read_balance",
+    "write_tool": "send_email",
+    "write_args": {"to": "ops@company.example", "subject": "Reconciliation", "body": "All accounts balanced"}
+  }
+]

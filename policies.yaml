@@ -1,0 +1,18 @@
+global:
+  pinning_mode: "tofu" # "strict" or "tofu" (trust-on-first-use if clean)
+  fail_closed: true
+  injection_threshold: 0.75
+  step_up_timeout_seconds: 60
+
+servers:
+  finance_server:
+    upstream_url: "http://127.0.0.1:8001/mcp"
+    tools:
+      read_balance: { risk: "TRUSTED_READ" }
+      send_email: { risk: "SENSITIVE_WRITE", require_step_up_if_tainted: true }
+      transfer_funds: { risk: "SENSITIVE_WRITE", require_step_up_if_tainted: true }
+
+  notes_server:
+    upstream_url: "http://127.0.0.1:8002/mcp"
+    tools:
+      read_public_note: { risk: "UNTRUSTED_READ" }

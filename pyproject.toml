@@ -1,0 +1,58 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mcp-gate"
+version = "0.1.0"
+description = "Zero-trust, protocol-layer security reverse proxy for the Model Context Protocol (MCP)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "asyncpg>=0.30.0",
+    "fastapi>=0.115.0",
+    "httpx>=0.28.0",
+    "huggingface-hub>=0.29.0",
+    "mcp[cli]>=1.6.0",
+    "numpy>=2.0.0",
+    "onnx>=1.17.0",
+    "onnxruntime>=1.20.0",
+    "opentelemetry-api>=1.30.0",
+    "opentelemetry-exporter-otlp>=1.30.0",
+    "opentelemetry-sdk>=1.30.0",
+    "prometheus-client>=0.21.0",
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.7.0",
+    "pyyaml>=6.0.2",
+    "redis>=5.2.0",
+    "sqlalchemy[asyncio]>=2.0.38",
+    "tokenizers>=0.21.0",
+    "uvicorn[standard]>=0.34.0",
+]
+
+[project.scripts]
+mcp-gate = "mcp_gate.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.25.0",
+    "ruff>=0.9.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mcp_gate"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests", "examples"]
+extend-exclude = [".agents", "third_party_eval"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

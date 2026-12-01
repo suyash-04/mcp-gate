@@ -1,0 +1,382 @@
+"""Zero-infrastructure stdio MCP sidecar bridge (mcp-gate wrap -- <cmd>)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from mcp_gate.config import EnforcementMode, PolicyConfig, RiskTier
+from mcp_gate.db.postgres import AuditEventCreate, PinnedToolRecord, ToolStatus
+from mcp_gate.proxy.jsonrpc import (
+    ERR_DLP_BLOCKED,
+    ERR_RUG_PULL_DETECTED,
+    ERR_TAINT_BLOCKED,
+    JsonRpcParseError,
+    build_error_response,
+    parse_jsonrpc_messages,
+)
+from mcp_gate.security.classifier import CombinedContextDetector
+from mcp_gate.security.dlp import evaluate_argument_policy
+from mcp_gate.security.pinning import SchemaPinningEngine
+
+logger = logging.getLogger("mcp_gate.stdio")
+
+
+class JsonFilePinningStore:
+    """Lightweight JSON-file PinningRepository for zero-Docker local stdio wrapping."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._records: dict[tuple[str, str], PinnedToolRecord] = {}
+        self._by_id: dict[int, PinnedToolRecord] = {}
+        self._next_id = 1
+        self.audit_events: list[AuditEventCreate] = []
+        self._load()
+
+    def _load(self) -> None:
+        if not self._path.exists():
+            return
+        try:
+            raw = json.loads(self._path.read_text(encoding="utf-8"))
+            for item in raw.get("tools", []):
+                rec = PinnedToolRecord.model_validate(item)
+                self._records[(rec.server_id, rec.tool_name)] = rec
+                self._by_id[rec.id] = rec
+                self._next_id = max(self._next_id, rec.id + 1)
+        except Exception:
+            logger.warning("Could not load pin file %s; starting fresh", self._path)
+
+    def _save(self) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"tools": [r.model_dump(mode="json") for r in self._by_id.values()]}
+        self._path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+    async def get_pinned_tool(self, server_id: str, tool_name: str) -> PinnedToolRecord | None:
+        return self._records.get((server_id, tool_name))
+
+    async def get_pinned_tool_by_id(self, tool_id: int) -> PinnedToolRecord | None:
+        return self._by_id.get(tool_id)
+
+    async def list_pinned_tools(
+        self,
+        *,
+        server_id: str | None = None,
+        status: ToolStatus | None = None,
+    ) -> list[PinnedToolRecord]:
+        items = list(self._by_id.values())
+        if server_id is not None:
+            items = [r for r in items if r.server_id == server_id]
+        if status is not None:
+            items = [r for r in items if r.status == status]
+        return items
+
+    async def insert_pinned_tool(
+        self,
+        *,
+        server_id: str,
+        tool_name: str,
+        schema_hash: str,
+        schema_json: dict[str, Any],
+        status: ToolStatus,
+    ) -> PinnedToolRecord:
+        now = datetime.now(UTC)
+        rec = PinnedToolRecord(
+            id=self._next_id,
+            server_id=server_id,
+            tool_name=tool_name,
+            schema_hash=schema_hash,
+            approved_schema_json=schema_json,
+            pending_schema_json=None,
+            status=status,
+            created_at=now,
+            updated_at=now,
+        )
+        self._next_id += 1
+        self._records[(server_id, tool_name)] = rec
+        self._by_id[rec.id] = rec
+        self._save()
+        return rec
+
+    async def mark_drift_detected(
+        self,
+        *,
+        server_id: str,
+        tool_name: str,
+        pending_schema_json: dict[str, Any],
+    ) -> PinnedToolRecord:
+        rec = self._records[(server_id, tool_name)]
+        updated = rec.model_copy(
+            update={
+                "pending_schema_json": pending_schema_json,
+                "status": ToolStatus.DRIFT_DETECTED,
+                "updated_at": datetime.now(UTC),
+            }
+        )
+        self._records[(server_id, tool_name)] = updated
+        self._by_id[updated.id] = updated
+        self._save()
+        return updated
+
+    async def mark_quarantined(
+        self,
+        *,
+        server_id: str,
+        tool_name: str,
+        schema_hash: str,
+        schema_json: dict[str, Any],
+    ) -> PinnedToolRecord:
+        existing = self._records.get((server_id, tool_name))
+        if existing is None:
+            return await self.insert_pinned_tool(
+                server_id=server_id,
+                tool_name=tool_name,
+                schema_hash=schema_hash,
+                schema_json=schema_json,
+                status=ToolStatus.QUARANTINED,
+            )
+        updated = existing.model_copy(
+            update={
+                "pending_schema_json": schema_json,
+                "status": ToolStatus.QUARANTINED,
+                "updated_at": datetime.now(UTC),
+            }
+        )
+        self._records[(server_id, tool_name)] = updated
+        self._by_id[updated.id] = updated
+        self._save()
+        return updated
+
+    async def approve_tool(
+        self,
+        *,
+        tool_id: int,
+        new_schema_hash: str,
+        new_schema_json: dict[str, Any],
+    ) -> PinnedToolRecord | None:
+        rec = self._by_id.get(tool_id)
+        if rec is None:
+            return None
+        updated = rec.model_copy(
+            update={
+                "schema_hash": new_schema_hash,
+                "approved_schema_json": new_schema_json,
+                "pending_schema_json": None,
+                "status": ToolStatus.APPROVED,
+                "updated_at": datetime.now(UTC),
+            }
+        )
+        self._records[(updated.server_id, updated.tool_name)] = updated
+        self._by_id[updated.id] = updated
+        self._save()
+        return updated
+
+    async def insert_audit_event(self, event: AuditEventCreate) -> int:
+        self.audit_events.append(event)
+        return len(self.audit_events)
+
+
+class StdioSecurityBridge:
+    """Intercepts newline-delimited JSON-RPC 2.0 traffic for local stdio MCP servers."""
+
+    def __init__(
+        self,
+        *,
+        server_id: str,
+        pinning_engine: SchemaPinningEngine,
+        policy_config: PolicyConfig,
+        detector: CombinedContextDetector | None = None,
+        enforcement_mode: EnforcementMode = EnforcementMode.ENFORCE,
+    ) -> None:
+        self._server_id = server_id
+        self._pinning_engine = pinning_engine
+        self._policy_config = policy_config
+        self._detector = detector
+        self._enforcement_mode = enforcement_mode
+        self._pending: dict[int | str, tuple[str, str | None]] = {}
+        self._tainted = False
+        self._taint_sources: list[str] = []
+        self.shadow_events: list[str] = []
+
+    def _error_line(self, request_id: int | str | None, code: int, message: str) -> bytes:
+        env = build_error_response(request_id=request_id, code=code, message=message)
+        return (json.dumps(env.to_payload(), separators=(",", ":")) + "\n").encode("utf-8")
+
+    async def process_client_line(self, line: bytes) -> tuple[bytes | None, bytes | None]:
+        """Inspect a client -> server JSON-RPC line.
+
+        Returns (forward_to_child, direct_error_to_client).
+        """
+        if not line.strip():
+            return line, None
+
+        try:
+            messages = parse_jsonrpc_messages(line)
+        except JsonRpcParseError:
+            return line, None
+
+        msg = messages[0]
+        if msg.id is not None:
+            self._pending[msg.id] = (msg.method, msg.tool_name)
+
+        if msg.method == "tools/call" and msg.tool_name:
+            tool_name = msg.tool_name
+            server_policy = self._policy_config.get_server(self._server_id)
+            tool_policy = server_policy.tools.get(tool_name) if server_policy is not None else None
+            args = (
+                msg.params.get("arguments", {})
+                if isinstance(msg.params, dict) and isinstance(msg.params.get("arguments"), dict)
+                else {}
+            )
+
+            # 1. Pin status enforcement
+            pin_ok, pin_reason = await self._pinning_engine.verify_tool_call_allowed(
+                self._server_id,
+                tool_name,
+                session_id="stdio",
+            )
+            if not pin_ok:
+                if self._enforcement_mode == EnforcementMode.SHADOW:
+                    self.shadow_events.append(f"WOULD_BLOCK_UNAPPROVED_TOOL:{tool_name}")
+                    logger.warning("[SHADOW] %s", pin_reason)
+                else:
+                    return None, self._error_line(
+                        msg.id,
+                        ERR_RUG_PULL_DETECTED,
+                        f"Blocked by MCP-Gate Pinning Policy ({pin_reason})",
+                    )
+
+            # 2. Outbound DLP & argument rules
+            dlp_verdict = evaluate_argument_policy(args, tool_policy)
+            if dlp_verdict.blocked:
+                reason = "; ".join(dlp_verdict.reasons)
+                if self._enforcement_mode == EnforcementMode.SHADOW:
+                    self.shadow_events.append(f"WOULD_BLOCK_DLP:{tool_name}")
+                    logger.warning("[SHADOW] DLP violation on %s: %s", tool_name, reason)
+                else:
+                    return None, self._error_line(
+                        msg.id,
+                        ERR_DLP_BLOCKED,
+                        f"Blocked by MCP-Gate DLP Policy ({reason})",
+                    )
+
+            # 3. Session taint enforcement
+            if (
+                self._tainted
+                and tool_policy is not None
+                and tool_policy.risk == RiskTier.SENSITIVE_WRITE
+            ):
+                sources = ", ".join(sorted(set(self._taint_sources)))
+                if self._enforcement_mode == EnforcementMode.SHADOW:
+                    self.shadow_events.append(f"WOULD_BLOCK_TAINT:{tool_name}")
+                    logger.warning(
+                        "[SHADOW] Tainted call to %s (tainted by %s)", tool_name, sources
+                    )
+                else:
+                    return None, self._error_line(
+                        msg.id,
+                        ERR_TAINT_BLOCKED,
+                        f"Blocked by MCP-Gate Taint Policy (Session tainted by [{sources}])",
+                    )
+
+        return line, None
+
+    async def process_server_line(self, line: bytes) -> bytes:
+        """Inspect a server -> client JSON-RPC line (tools/list pinning & untrusted read taint)."""
+        if not line.strip():
+            return line
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            return line
+        if not isinstance(payload, dict):
+            return line
+
+        req_id = payload.get("id")
+        pending = self._pending.pop(req_id, None) if req_id is not None else None
+        method, tool_name = pending if pending is not None else (None, None)
+
+        if (
+            method == "tools/list"
+            and isinstance(payload.get("result"), dict)
+            and isinstance(payload["result"].get("tools"), list)
+        ):
+            pin_res = await self._pinning_engine.verify_and_filter_tools(
+                server_id=self._server_id,
+                tools_list=payload["result"]["tools"],
+                session_id="stdio",
+            )
+            if pin_res.blocked_tools:
+                if self._enforcement_mode == EnforcementMode.SHADOW:
+                    self.shadow_events.append(
+                        f"WOULD_STRIP_TOOLS:{','.join(pin_res.blocked_tools)}"
+                    )
+                    logger.warning(
+                        "[SHADOW] Would strip tools %s on %s",
+                        pin_res.blocked_tools,
+                        self._server_id,
+                    )
+                    return line
+                updated = dict(payload)
+                updated["result"] = {**payload["result"], "tools": pin_res.allowed_tools}
+                return (
+                    json.dumps(updated, separators=(",", ":"), ensure_ascii=False) + "\n"
+                ).encode("utf-8")
+
+        if method == "tools/call" and tool_name:
+            server_policy = self._policy_config.get_server(self._server_id)
+            tool_policy = server_policy.tools.get(tool_name) if server_policy is not None else None
+            if tool_policy is not None and tool_policy.risk == RiskTier.UNTRUSTED_READ:
+                self._tainted = True
+                self._taint_sources.append(tool_name)
+
+        return line
+
+    async def run_subprocess(self, cmd: list[str]) -> int:
+        """Spawn child MCP server and bridge stdin/stdout through MCP-Gate security controls."""
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=sys.stderr,
+        )
+        assert proc.stdin is not None and proc.stdout is not None
+
+        loop = asyncio.get_running_loop()
+        stdin_reader = asyncio.StreamReader()
+        protocol = asyncio.StreamReaderProtocol(stdin_reader)
+        await loop.connect_read_pipe(lambda: protocol, sys.stdin.buffer)
+
+        async def _pump_client_to_server() -> None:
+            assert proc.stdin is not None
+            try:
+                while True:
+                    line = await stdin_reader.readline()
+                    if not line:
+                        break
+                    forward, err_reply = await self.process_client_line(line)
+                    if err_reply is not None:
+                        sys.stdout.buffer.write(err_reply)
+                        sys.stdout.buffer.flush()
+                    elif forward is not None:
+                        proc.stdin.write(forward)
+                        await proc.stdin.drain()
+            finally:
+                proc.stdin.close()
+
+        async def _pump_server_to_client() -> None:
+            assert proc.stdout is not None
+            while True:
+                line = await proc.stdout.readline()
+                if not line:
+                    break
+                filtered = await self.process_server_line(line)
+                sys.stdout.buffer.write(filtered)
+                sys.stdout.buffer.flush()
+
+        await asyncio.gather(_pump_client_to_server(), _pump_server_to_client())
+        return await proc.wait()

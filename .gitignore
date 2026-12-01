@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+.env
+data/
+models/
+dashboard/node_modules/
+dashboard/dist/
+*.tsbuildinfo
+third_party_eval/
+.agents/
