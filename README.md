@@ -47,7 +47,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for deep technical details.
 ## 60-Second Quickstart
 
 ### Option A: Zero-Docker Local Coding Agent Protection (Claude Code, Cursor, OpenCode, Antigravity, Claude Desktop)
-No Docker, Postgres, or YAML required — `mcp-gate` auto-infers tool risk tiers (`UNTRUSTED_READ` vs `SENSITIVE_WRITE`), pins schemas in `~/.mcp-gate/pins.json`, runs outbound secret DLP, and shares cross-server session taint via `~/.mcp-gate/taint.json`:
+No Docker, Postgres, or YAML required — `mcp-gate` auto-infers tool risk tiers (`UNTRUSTED_READ` vs `SENSITIVE_WRITE`), pins schemas in `~/.mcp-gate/pins.json`, runs outbound secret DLP, shares cross-server session taint via `~/.mcp-gate/taint.json`, and allows safe in-workspace code edits while still blocking sensitive files (`.env*`, `.git/hooks`, `.ssh`, `*.key`), path escapes, shell execution, and external writes (pass `--strict-taint` to block all writes when tainted):
 
 ```bash
 # Install globally as a CLI tool directly from GitHub
@@ -57,10 +57,11 @@ uv tool install git+https://github.com/suyash-04/mcp-gate.git
 mcp-gate init --dry-run   # preview changes first
 mcp-gate init             # wrap all detected agent configs (reversible with `mcp-gate unwrap`)
 
-# Or wrap a single MCP server manually
-mcp-gate wrap --server-id github -- npx -y @modelcontextprotocol/server-github
-
-# Clear local cross-server session taint anytime
+# Inspect local taint state, pinned tools, rug-pull diffs, and redacted audit logs
+mcp-gate status
+mcp-gate pins --status drift --diff
+mcp-gate approve <server_id> <tool_name>
+mcp-gate logs --blocks-only
 mcp-gate reset-taint
 ```
 

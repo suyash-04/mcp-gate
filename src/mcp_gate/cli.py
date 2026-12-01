@@ -12,15 +12,25 @@ import typer
 import uvicorn
 
 from mcp_gate.config import EnforcementMode, PolicyConfig, Settings, load_policy_config
+from mcp_gate.db.postgres import ToolStatus
 from mcp_gate.ide_config import (
     ClientConfigTarget,
     default_client_targets,
     unwrap_config_file,
     wrap_config_file,
 )
-from mcp_gate.proxy.stdio_bridge import FileTaintStore, JsonFilePinningStore, StdioSecurityBridge
+from mcp_gate.proxy.stdio_bridge import (
+    FileTaintStore,
+    JsonFilePinningStore,
+    JsonlAuditLogger,
+    StdioSecurityBridge,
+)
 from mcp_gate.security.classifier import CombinedContextDetector, get_cached_onnx_classifier
-from mcp_gate.security.pinning import SchemaPinningEngine
+from mcp_gate.security.pinning import (
+    SchemaPinningEngine,
+    compute_schema_hash,
+    generate_schema_diff,
+)
 
 app = typer.Typer(
     name="mcp-gate",
@@ -62,6 +72,26 @@ def wrap(
         float,
         typer.Option(help="TTL in seconds for shared local session taint."),
     ] = 900.0,
+    workspace: Annotated[
+        Path | None,
+        typer.Option(
+            help="Workspace root where non-sensitive code edits remain allowed while tainted."
+        ),
+    ] = None,
+    strict_taint: Annotated[
+        bool,
+        typer.Option(
+            "--strict-taint",
+            help=(
+                "Disable workspace-safe allowlisting and block all SENSITIVE_WRITE calls "
+                "when tainted."
+            ),
+        ),
+    ] = False,
+    audit_file: Annotated[
+        Path | None,
+        typer.Option(help="Local redacted JSONL audit log file."),
+    ] = None,
     policies: Annotated[
         Path | None,
         typer.Option(help="Optional policies.yaml for tool risk tiers and DLP rules."),
@@ -80,6 +110,8 @@ def wrap(
 
     effective_pin_file = pin_file or (Path.home() / ".mcp-gate" / "pins.json")
     effective_taint_file = taint_file or (Path.home() / ".mcp-gate" / "taint.json")
+    effective_audit_file = audit_file or (Path.home() / ".mcp-gate" / "audit.jsonl")
+    effective_workspace = None if strict_taint else (workspace or Path.cwd())
     effective_policies = policies or Path("policies.yaml")
 
     settings = Settings()
@@ -109,6 +141,7 @@ def wrap(
         detector=detector,
     )
     taint_store = FileTaintStore(effective_taint_file, ttl_seconds=taint_ttl)
+    audit_logger = JsonlAuditLogger(effective_audit_file)
     bridge = StdioSecurityBridge(
         server_id=server_id,
         pinning_engine=pinning_engine,
@@ -117,6 +150,8 @@ def wrap(
         enforcement_mode=mode,
         taint_store=taint_store,
         auto_infer_risk=True,
+        workspace_root=effective_workspace,
+        audit_logger=audit_logger,
     )
     exit_code = asyncio.run(bridge.run_subprocess(cmd))
     sys.exit(exit_code)
@@ -229,6 +264,154 @@ def reset_taint(
     store = FileTaintStore(effective_taint_file)
     store.clear()
     typer.echo(f"Cleared local MCP-Gate taint state ({effective_taint_file}).")
+
+
+@app.command("status")
+def status(
+    pin_file: Annotated[
+        Path | None,
+        typer.Option(help="Local JSON pin file (~/.mcp-gate/pins.json)."),
+    ] = None,
+    taint_file: Annotated[
+        Path | None,
+        typer.Option(help="Shared local taint file (~/.mcp-gate/taint.json)."),
+    ] = None,
+    audit_file: Annotated[
+        Path | None,
+        typer.Option(help="Local redacted audit log (~/.mcp-gate/audit.jsonl)."),
+    ] = None,
+) -> None:
+    """Show local MCP-Gate taint state, pinned tool counts, and recent block summary."""
+    eff_pin = pin_file or (Path.home() / ".mcp-gate" / "pins.json")
+    eff_taint = taint_file or (Path.home() / ".mcp-gate" / "taint.json")
+    eff_audit = audit_file or (Path.home() / ".mcp-gate" / "audit.jsonl")
+
+    taint_state = FileTaintStore(eff_taint).get_state()
+    if taint_state["tainted"]:
+        typer.echo(
+            f"Taint:  TAINTED (sources={taint_state['sources']}, "
+            f"ttl={taint_state['remaining_seconds']}s)"
+        )
+    else:
+        typer.echo("Taint:  CLEAN")
+
+    pins = asyncio.run(JsonFilePinningStore(eff_pin).list_pinned_tools())
+    approved = sum(1 for p in pins if p.status == ToolStatus.APPROVED)
+    drifted = sum(1 for p in pins if p.status == ToolStatus.DRIFT_DETECTED)
+    quarantined = sum(1 for p in pins if p.status == ToolStatus.QUARANTINED)
+    typer.echo(
+        f"Pins:   total={len(pins)} approved={approved} "
+        f"drift={drifted} quarantined={quarantined} ({eff_pin})"
+    )
+
+    audit = JsonlAuditLogger(eff_audit)
+    all_events = audit.read_recent(limit=0)
+    blocked_events = audit.read_recent(limit=0, blocks_only=True)
+    typer.echo(f"Audit:  events={len(all_events)} blocked={len(blocked_events)} ({eff_audit})")
+
+
+@app.command("pins")
+def list_pins(
+    status_filter: Annotated[
+        str,
+        typer.Option("--status", help="Filter: all, approved, drift, quarantined."),
+    ] = "all",
+    diff: Annotated[
+        bool,
+        typer.Option("--diff", help="Show unified schema diff for drifted/quarantined tools."),
+    ] = False,
+    pin_file: Annotated[
+        Path | None,
+        typer.Option(help="Local JSON pin file (~/.mcp-gate/pins.json)."),
+    ] = None,
+) -> None:
+    """List local cryptographic tool pins (and optional rug-pull diffs)."""
+    eff_pin = pin_file or (Path.home() / ".mcp-gate" / "pins.json")
+    status_map = {
+        "approved": ToolStatus.APPROVED,
+        "drift": ToolStatus.DRIFT_DETECTED,
+        "quarantined": ToolStatus.QUARANTINED,
+    }
+    target_status = None if status_filter == "all" else status_map.get(status_filter.lower())
+    if status_filter != "all" and target_status is None:
+        typer.echo("Error: --status must be one of all, approved, drift, quarantined", err=True)
+        raise typer.Exit(code=2)
+
+    records = asyncio.run(JsonFilePinningStore(eff_pin).list_pinned_tools(status=target_status))
+    if not records:
+        typer.echo("No pinned tools found.")
+        return
+
+    for rec in records:
+        typer.echo(
+            f"[{rec.status.value:14s}] {rec.server_id}/{rec.tool_name} "
+            f"sha256={rec.schema_hash[:12]}"
+        )
+        if diff and rec.pending_schema_json is not None:
+            typer.echo(
+                generate_schema_diff(
+                    rec.approved_schema_json, rec.pending_schema_json, rec.tool_name
+                )
+            )
+
+
+@app.command("approve")
+def approve_pin(
+    server_id: Annotated[str, typer.Argument(help="Server ID of the tool to approve.")],
+    tool_name: Annotated[str, typer.Argument(help="Tool name to approve.")],
+    pin_file: Annotated[
+        Path | None,
+        typer.Option(help="Local JSON pin file (~/.mcp-gate/pins.json)."),
+    ] = None,
+) -> None:
+    """Approve a drifted or quarantined tool pin in ~/.mcp-gate/pins.json."""
+    eff_pin = pin_file or (Path.home() / ".mcp-gate" / "pins.json")
+    store = JsonFilePinningStore(eff_pin)
+    rec = asyncio.run(store.get_pinned_tool(server_id, tool_name))
+    if rec is None:
+        typer.echo(f"Error: pin not found for {server_id}/{tool_name}", err=True)
+        raise typer.Exit(code=1)
+
+    target_schema = rec.pending_schema_json or rec.approved_schema_json
+    new_hash, canonical = compute_schema_hash(target_schema)
+    updated = asyncio.run(
+        store.approve_tool(
+            tool_id=rec.id,
+            new_schema_hash=new_hash,
+            new_schema_json=canonical,
+        )
+    )
+    assert updated is not None
+    typer.echo(f"Approved {server_id}/{tool_name} (sha256={updated.schema_hash[:12]}).")
+
+
+@app.command("logs")
+def show_logs(
+    limit: Annotated[int, typer.Option(help="Number of recent audit entries to show.")] = 20,
+    blocks_only: Annotated[
+        bool,
+        typer.Option("--blocks-only", help="Show only blocked/stripped/shadow-would-block events."),
+    ] = False,
+    audit_file: Annotated[
+        Path | None,
+        typer.Option(help="Local redacted audit log (~/.mcp-gate/audit.jsonl)."),
+    ] = None,
+) -> None:
+    """Inspect recent redacted local MCP-Gate audit log entries."""
+    eff_audit = audit_file or (Path.home() / ".mcp-gate" / "audit.jsonl")
+    entries = JsonlAuditLogger(eff_audit).read_recent(limit=limit, blocks_only=blocks_only)
+    if not entries:
+        typer.echo("No matching audit log entries.")
+        return
+
+    for e in entries:
+        ts = str(e.get("timestamp", ""))[:19]
+        dec = str(e.get("decision", ""))
+        srv = str(e.get("server_id", ""))
+        tool = str(e.get("tool_name") or e.get("mcp_method", ""))
+        reason = str(e.get("reason", ""))
+        suffix = f" — {reason}" if reason else ""
+        typer.echo(f"{ts} [{dec}] {srv}/{tool}{suffix}")
 
 
 @app.command("verify-audit")

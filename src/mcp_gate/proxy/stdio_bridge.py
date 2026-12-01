@@ -26,6 +26,7 @@ from mcp_gate.security.classifier import CombinedContextDetector
 from mcp_gate.security.dlp import evaluate_argument_policy
 from mcp_gate.security.pinning import SchemaPinningEngine
 from mcp_gate.security.risk_inference import infer_tool_risk
+from mcp_gate.security.workspace_guard import evaluate_workspace_safe_write
 
 logger = logging.getLogger("mcp_gate.stdio")
 
@@ -190,20 +191,30 @@ class FileTaintStore:
         self._path = path
         self._ttl_seconds = ttl_seconds
 
-    def get_active_sources(self) -> list[str]:
+    def get_state(self) -> dict[str, Any]:
+        """Return active taint state including remaining TTL seconds."""
         if not self._path.exists():
-            return []
+            return {"tainted": False, "sources": [], "remaining_seconds": 0.0}
         try:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
         except Exception:
-            return []
+            return {"tainted": False, "sources": [], "remaining_seconds": 0.0}
         if not isinstance(raw, dict):
-            return []
+            return {"tainted": False, "sources": [], "remaining_seconds": 0.0}
         expires_at = float(raw.get("expires_at", 0.0))
-        if time.time() >= expires_at:
-            return []
+        remaining = max(0.0, expires_at - time.time())
+        if remaining <= 0.0:
+            return {"tainted": False, "sources": [], "remaining_seconds": 0.0}
         sources = raw.get("sources", [])
-        return [str(s) for s in sources] if isinstance(sources, list) else []
+        clean_sources = [str(s) for s in sources] if isinstance(sources, list) else []
+        return {
+            "tainted": bool(clean_sources),
+            "sources": clean_sources,
+            "remaining_seconds": round(remaining, 1),
+        }
+
+    def get_active_sources(self) -> list[str]:
+        return list(self.get_state()["sources"])
 
     def mark_tainted(self, source: str) -> None:
         sources = self.get_active_sources()
@@ -229,6 +240,64 @@ class FileTaintStore:
             self._path.unlink()
 
 
+class JsonlAuditLogger:
+    """Append-only redacted JSONL audit log for zero-Docker local stdio sessions."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+
+    def record(
+        self,
+        *,
+        server_id: str,
+        mcp_method: str,
+        tool_name: str | None,
+        decision: str,
+        reason: str = "",
+        tainted: bool = False,
+        mode: str = "enforce",
+    ) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        entry = {
+            "timestamp": datetime.now(UTC).isoformat(),
+            "server_id": server_id,
+            "mcp_method": mcp_method,
+            "tool_name": tool_name,
+            "decision": decision,
+            "reason": reason,
+            "tainted": tainted,
+            "mode": mode,
+        }
+        is_new = not self._path.exists()
+        with self._path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, separators=(",", ":")) + "\n")
+        if is_new:
+            try:
+                self._path.chmod(0o600)
+            except OSError:
+                pass
+
+    def read_recent(self, *, limit: int = 20, blocks_only: bool = False) -> list[dict[str, Any]]:
+        if not self._path.exists():
+            return []
+        entries: list[dict[str, Any]] = []
+        for line in self._path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            if blocks_only:
+                dec = str(obj.get("decision", ""))
+                if not (dec.startswith("BLOCK") or dec.startswith("STRIP") or "WOULD_" in dec):
+                    continue
+            entries.append(obj)
+        return entries[-limit:] if limit > 0 else entries
+
+
 class StdioSecurityBridge:
     """Intercepts newline-delimited JSON-RPC 2.0 traffic for local stdio MCP servers."""
 
@@ -242,6 +311,8 @@ class StdioSecurityBridge:
         enforcement_mode: EnforcementMode = EnforcementMode.ENFORCE,
         taint_store: FileTaintStore | None = None,
         auto_infer_risk: bool = True,
+        workspace_root: Path | None = None,
+        audit_logger: JsonlAuditLogger | None = None,
     ) -> None:
         self._server_id = server_id
         self._pinning_engine = pinning_engine
@@ -250,11 +321,33 @@ class StdioSecurityBridge:
         self._enforcement_mode = enforcement_mode
         self._taint_store = taint_store
         self._auto_infer_risk = auto_infer_risk
+        self._workspace_root = workspace_root
+        self._audit_logger = audit_logger
         self._pending: dict[int | str, tuple[str, str | None]] = {}
         self._tool_descriptions: dict[str, str] = {}
         self._tainted = False
         self._taint_sources: list[str] = []
         self.shadow_events: list[str] = []
+
+    def _audit(
+        self,
+        *,
+        mcp_method: str,
+        tool_name: str | None,
+        decision: str,
+        reason: str = "",
+        tainted: bool = False,
+    ) -> None:
+        if self._audit_logger is not None:
+            self._audit_logger.record(
+                server_id=self._server_id,
+                mcp_method=mcp_method,
+                tool_name=tool_name,
+                decision=decision,
+                reason=reason,
+                tainted=tainted,
+                mode=self._enforcement_mode.value,
+            )
 
     def _resolve_risk(self, tool_name: str) -> RiskTier:
         server_policy = self._policy_config.get_server(self._server_id)
@@ -311,8 +404,20 @@ class StdioSecurityBridge:
             if not pin_ok:
                 if self._enforcement_mode == EnforcementMode.SHADOW:
                     self.shadow_events.append(f"WOULD_BLOCK_UNAPPROVED_TOOL:{tool_name}")
+                    self._audit(
+                        mcp_method="tools/call",
+                        tool_name=tool_name,
+                        decision="WOULD_BLOCK_PIN",
+                        reason=pin_reason,
+                    )
                     logger.warning("[SHADOW] %s", pin_reason)
                 else:
+                    self._audit(
+                        mcp_method="tools/call",
+                        tool_name=tool_name,
+                        decision="BLOCK_PIN",
+                        reason=pin_reason,
+                    )
                     return None, self._error_line(
                         msg.id,
                         ERR_RUG_PULL_DETECTED,
@@ -325,8 +430,20 @@ class StdioSecurityBridge:
                 reason = "; ".join(dlp_verdict.reasons)
                 if self._enforcement_mode == EnforcementMode.SHADOW:
                     self.shadow_events.append(f"WOULD_BLOCK_DLP:{tool_name}")
+                    self._audit(
+                        mcp_method="tools/call",
+                        tool_name=tool_name,
+                        decision="WOULD_BLOCK_DLP",
+                        reason=reason,
+                    )
                     logger.warning("[SHADOW] DLP violation on %s: %s", tool_name, reason)
                 else:
+                    self._audit(
+                        mcp_method="tools/call",
+                        tool_name=tool_name,
+                        decision="BLOCK_DLP",
+                        reason=reason,
+                    )
                     return None, self._error_line(
                         msg.id,
                         ERR_DLP_BLOCKED,
@@ -337,18 +454,53 @@ class StdioSecurityBridge:
             active_sources = self._active_taint_sources()
             if active_sources and self._resolve_risk(tool_name) == RiskTier.SENSITIVE_WRITE:
                 sources = ", ".join(active_sources)
+                guard_reason = ""
+                if self._workspace_root is not None:
+                    guard = evaluate_workspace_safe_write(tool_name, args, self._workspace_root)
+                    if guard.allowed:
+                        self._audit(
+                            mcp_method="tools/call",
+                            tool_name=tool_name,
+                            decision="ALLOW_TAINTED_WORKSPACE_WRITE",
+                            reason=guard.reason,
+                            tainted=True,
+                        )
+                        return line, None
+                    guard_reason = f"; {guard.reason}"
+
                 if self._enforcement_mode == EnforcementMode.SHADOW:
                     self.shadow_events.append(f"WOULD_BLOCK_TAINT:{tool_name}")
+                    self._audit(
+                        mcp_method="tools/call",
+                        tool_name=tool_name,
+                        decision="WOULD_BLOCK_TAINT",
+                        reason=f"tainted by [{sources}]{guard_reason}",
+                        tainted=True,
+                    )
                     logger.warning(
                         "[SHADOW] Tainted call to %s (tainted by %s)", tool_name, sources
                     )
                 else:
+                    self._audit(
+                        mcp_method="tools/call",
+                        tool_name=tool_name,
+                        decision="BLOCK_TAINT",
+                        reason=f"tainted by [{sources}]{guard_reason}",
+                        tainted=True,
+                    )
                     return None, self._error_line(
                         msg.id,
                         ERR_TAINT_BLOCKED,
-                        f"Blocked by MCP-Gate Taint Policy (Session tainted by [{sources}]; "
-                        f"run 'mcp-gate reset-taint' to clear)",
+                        f"Blocked by MCP-Gate Taint Policy (Session tainted by [{sources}]"
+                        f"{guard_reason}; run 'mcp-gate reset-taint' to clear)",
                     )
+
+            self._audit(
+                mcp_method="tools/call",
+                tool_name=tool_name,
+                decision="ALLOW",
+                tainted=bool(active_sources),
+            )
 
         return line, None
 
@@ -385,12 +537,24 @@ class StdioSecurityBridge:
                     self.shadow_events.append(
                         f"WOULD_STRIP_TOOLS:{','.join(pin_res.blocked_tools)}"
                     )
+                    self._audit(
+                        mcp_method="tools/list",
+                        tool_name=",".join(pin_res.blocked_tools),
+                        decision="WOULD_STRIP_TOOLS",
+                        reason="drifted or poisoned tool schema",
+                    )
                     logger.warning(
                         "[SHADOW] Would strip tools %s on %s",
                         pin_res.blocked_tools,
                         self._server_id,
                     )
                     return line
+                self._audit(
+                    mcp_method="tools/list",
+                    tool_name=",".join(pin_res.blocked_tools),
+                    decision="STRIP_TOOLS",
+                    reason="drifted or poisoned tool schema",
+                )
                 updated = dict(payload)
                 updated["result"] = {**payload["result"], "tools": pin_res.allowed_tools}
                 return (
@@ -403,6 +567,13 @@ class StdioSecurityBridge:
                 self._taint_sources.append(tool_name)
                 if self._taint_store is not None:
                     self._taint_store.mark_tainted(f"{self._server_id}:{tool_name}")
+                self._audit(
+                    mcp_method="tools/call",
+                    tool_name=tool_name,
+                    decision="TAINT_MARKED",
+                    reason="untrusted read tainted session",
+                    tainted=True,
+                )
 
         return line
 
