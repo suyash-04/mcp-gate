@@ -46,11 +46,22 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for deep technical details.
 
 ## 60-Second Quickstart
 
-### Option A: Zero-Docker Local `stdio` Sidecar (Claude Desktop / Cursor)
-Wrap any local MCP server command with taint tracking, DLP, and split-poisoning detection without running Postgres or Redis:
+### Option A: Zero-Docker Local Coding Agent Protection (Claude Code, Cursor, OpenCode, Antigravity, Claude Desktop)
+No Docker, Postgres, or YAML required — `mcp-gate` auto-infers tool risk tiers (`UNTRUSTED_READ` vs `SENSITIVE_WRITE`), pins schemas in `~/.mcp-gate/pins.json`, runs outbound secret DLP, and shares cross-server session taint via `~/.mcp-gate/taint.json`:
+
 ```bash
-uv sync
-uv run mcp-gate wrap -- <your-mcp-server-command>
+# Install globally as a CLI tool directly from GitHub
+uv tool install git+https://github.com/suyash-04/mcp-gate.git
+
+# Auto-wrap all local stdio MCP servers across Claude Code, Cursor, OpenCode, Antigravity, Claude Desktop
+mcp-gate init --dry-run   # preview changes first
+mcp-gate init             # wrap all detected agent configs (reversible with `mcp-gate unwrap`)
+
+# Or wrap a single MCP server manually
+mcp-gate wrap --server-id github -- npx -y @modelcontextprotocol/server-github
+
+# Clear local cross-server session taint anytime
+mcp-gate reset-taint
 ```
 
 ### Option B: Full Reverse-Proxy Stack (Docker Compose)

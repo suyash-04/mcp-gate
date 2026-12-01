@@ -4,9 +4,21 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mcp-gate"
-version = "0.1.0"
-description = "Zero-trust, protocol-layer security reverse proxy for the Model Context Protocol (MCP)"
+version = "0.2.0"
+description = "Zero-trust, protocol-layer security reverse proxy and stdio sidecar for the Model Context Protocol (MCP)"
 readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "Suyash Adhikari" }]
+keywords = ["mcp", "security", "prompt-injection", "firewall", "ai-agents", "claude-code", "cursor"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+]
 requires-python = ">=3.11"
 dependencies = [
     "asyncpg>=0.30.0",
@@ -32,6 +44,11 @@ dependencies = [
 
 [project.scripts]
 mcp-gate = "mcp_gate.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/suyash-04/mcp-gate"
+Repository = "https://github.com/suyash-04/mcp-gate"
+Issues = "https://github.com/suyash-04/mcp-gate/issues"
 
 [dependency-groups]
 dev = [

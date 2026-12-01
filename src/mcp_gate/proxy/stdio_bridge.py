@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -23,6 +25,7 @@ from mcp_gate.proxy.jsonrpc import (
 from mcp_gate.security.classifier import CombinedContextDetector
 from mcp_gate.security.dlp import evaluate_argument_policy
 from mcp_gate.security.pinning import SchemaPinningEngine
+from mcp_gate.security.risk_inference import infer_tool_risk
 
 logger = logging.getLogger("mcp_gate.stdio")
 
@@ -180,6 +183,52 @@ class JsonFilePinningStore:
         return len(self.audit_events)
 
 
+class FileTaintStore:
+    """TTL-backed JSON taint store shared across concurrent `mcp-gate wrap` subprocesses."""
+
+    def __init__(self, path: Path, *, ttl_seconds: float = 900.0) -> None:
+        self._path = path
+        self._ttl_seconds = ttl_seconds
+
+    def get_active_sources(self) -> list[str]:
+        if not self._path.exists():
+            return []
+        try:
+            raw = json.loads(self._path.read_text(encoding="utf-8"))
+        except Exception:
+            return []
+        if not isinstance(raw, dict):
+            return []
+        expires_at = float(raw.get("expires_at", 0.0))
+        if time.time() >= expires_at:
+            return []
+        sources = raw.get("sources", [])
+        return [str(s) for s in sources] if isinstance(sources, list) else []
+
+    def mark_tainted(self, source: str) -> None:
+        sources = self.get_active_sources()
+        if source not in sources:
+            sources.append(source)
+        now = time.time()
+        payload = {
+            "tainted_at": now,
+            "expires_at": now + self._ttl_seconds,
+            "sources": sources,
+        }
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = self._path.with_suffix(f".tmp.{os.getpid()}")
+        tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        try:
+            tmp_path.chmod(0o600)
+        except OSError:
+            pass
+        os.replace(tmp_path, self._path)
+
+    def clear(self) -> None:
+        if self._path.exists():
+            self._path.unlink()
+
+
 class StdioSecurityBridge:
     """Intercepts newline-delimited JSON-RPC 2.0 traffic for local stdio MCP servers."""
 
@@ -191,16 +240,36 @@ class StdioSecurityBridge:
         policy_config: PolicyConfig,
         detector: CombinedContextDetector | None = None,
         enforcement_mode: EnforcementMode = EnforcementMode.ENFORCE,
+        taint_store: FileTaintStore | None = None,
+        auto_infer_risk: bool = True,
     ) -> None:
         self._server_id = server_id
         self._pinning_engine = pinning_engine
         self._policy_config = policy_config
         self._detector = detector
         self._enforcement_mode = enforcement_mode
+        self._taint_store = taint_store
+        self._auto_infer_risk = auto_infer_risk
         self._pending: dict[int | str, tuple[str, str | None]] = {}
+        self._tool_descriptions: dict[str, str] = {}
         self._tainted = False
         self._taint_sources: list[str] = []
         self.shadow_events: list[str] = []
+
+    def _resolve_risk(self, tool_name: str) -> RiskTier:
+        server_policy = self._policy_config.get_server(self._server_id)
+        tool_policy = server_policy.tools.get(tool_name) if server_policy is not None else None
+        if tool_policy is not None:
+            return tool_policy.risk
+        if self._auto_infer_risk:
+            return infer_tool_risk(tool_name, self._tool_descriptions.get(tool_name, ""))
+        return RiskTier.TRUSTED_READ
+
+    def _active_taint_sources(self) -> list[str]:
+        sources: list[str] = list(self._taint_sources) if self._tainted else []
+        if self._taint_store is not None:
+            sources.extend(self._taint_store.get_active_sources())
+        return sorted(set(sources))
 
     def _error_line(self, request_id: int | str | None, code: int, message: str) -> bytes:
         env = build_error_response(request_id=request_id, code=code, message=message)
@@ -264,13 +333,10 @@ class StdioSecurityBridge:
                         f"Blocked by MCP-Gate DLP Policy ({reason})",
                     )
 
-            # 3. Session taint enforcement
-            if (
-                self._tainted
-                and tool_policy is not None
-                and tool_policy.risk == RiskTier.SENSITIVE_WRITE
-            ):
-                sources = ", ".join(sorted(set(self._taint_sources)))
+            # 3. Session taint enforcement (local + cross-subprocess shared taint)
+            active_sources = self._active_taint_sources()
+            if active_sources and self._resolve_risk(tool_name) == RiskTier.SENSITIVE_WRITE:
+                sources = ", ".join(active_sources)
                 if self._enforcement_mode == EnforcementMode.SHADOW:
                     self.shadow_events.append(f"WOULD_BLOCK_TAINT:{tool_name}")
                     logger.warning(
@@ -280,7 +346,8 @@ class StdioSecurityBridge:
                     return None, self._error_line(
                         msg.id,
                         ERR_TAINT_BLOCKED,
-                        f"Blocked by MCP-Gate Taint Policy (Session tainted by [{sources}])",
+                        f"Blocked by MCP-Gate Taint Policy (Session tainted by [{sources}]; "
+                        f"run 'mcp-gate reset-taint' to clear)",
                     )
 
         return line, None
@@ -305,6 +372,9 @@ class StdioSecurityBridge:
             and isinstance(payload.get("result"), dict)
             and isinstance(payload["result"].get("tools"), list)
         ):
+            for t in payload["result"]["tools"]:
+                if isinstance(t, dict) and isinstance(t.get("name"), str):
+                    self._tool_descriptions[t["name"]] = str(t.get("description") or "")
             pin_res = await self._pinning_engine.verify_and_filter_tools(
                 server_id=self._server_id,
                 tools_list=payload["result"]["tools"],
@@ -328,11 +398,11 @@ class StdioSecurityBridge:
                 ).encode("utf-8")
 
         if method == "tools/call" and tool_name:
-            server_policy = self._policy_config.get_server(self._server_id)
-            tool_policy = server_policy.tools.get(tool_name) if server_policy is not None else None
-            if tool_policy is not None and tool_policy.risk == RiskTier.UNTRUSTED_READ:
+            if self._resolve_risk(tool_name) == RiskTier.UNTRUSTED_READ:
                 self._tainted = True
                 self._taint_sources.append(tool_name)
+                if self._taint_store is not None:
+                    self._taint_store.mark_tainted(f"{self._server_id}:{tool_name}")
 
         return line
 
