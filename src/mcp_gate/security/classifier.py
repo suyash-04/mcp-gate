@@ -8,12 +8,18 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any, Protocol
 
-import numpy as np
-import onnxruntime as ort
 from pydantic import BaseModel, Field
-from tokenizers import Tokenizer
 
 from mcp_gate.security.heuristics import scan_text_heuristics
+
+try:
+    import numpy as np
+    import onnxruntime as ort
+    from tokenizers import Tokenizer
+except ImportError:  # pragma: no cover - optional [ml] extra
+    np = None  # type: ignore[assignment]
+    ort = None
+    Tokenizer = None
 
 
 class SemanticClassifier(Protocol):
@@ -92,6 +98,10 @@ class OnnxPromptInjectionClassifier:
         intra_op_threads: int = 4,
         max_chunks: int = 16,
     ) -> None:
+        if ort is None or np is None or Tokenizer is None:
+            raise RuntimeError(
+                "ML dependencies are not installed. Install with: pip install 'mcp-gate[ml]'"
+            )
         if not model_path.exists():
             raise FileNotFoundError(f"ONNX model not found at {model_path}")
         if not tokenizer_path.exists():

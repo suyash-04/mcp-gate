@@ -11,19 +11,33 @@ from pathlib import Path
 from typing import Any, Protocol
 from uuid import UUID
 
-import asyncpg
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric.ed25519 import (
-    Ed25519PrivateKey,
-    Ed25519PublicKey,
-)
-from cryptography.hazmat.primitives.serialization import (
-    Encoding,
-    NoEncryption,
-    PrivateFormat,
-    PublicFormat,
-)
 from pydantic import BaseModel
+
+try:
+    import asyncpg
+except ImportError:  # pragma: no cover - optional [proxy] extra
+    asyncpg = None
+
+try:
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+        Ed25519PrivateKey,
+        Ed25519PublicKey,
+    )
+    from cryptography.hazmat.primitives.serialization import (
+        Encoding,
+        NoEncryption,
+        PrivateFormat,
+        PublicFormat,
+    )
+except ImportError:  # pragma: no cover - optional [proxy] extra
+    InvalidSignature = Exception  # type: ignore[assignment,misc]
+    Ed25519PrivateKey = None  # type: ignore[assignment,misc]
+    Ed25519PublicKey = None  # type: ignore[assignment,misc]
+    Encoding = None  # type: ignore[assignment,misc]
+    NoEncryption = None  # type: ignore[assignment,misc]
+    PrivateFormat = None  # type: ignore[assignment,misc]
+    PublicFormat = None  # type: ignore[assignment,misc]
 
 
 class ToolStatus(StrEnum):

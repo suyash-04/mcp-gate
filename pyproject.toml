@@ -21,25 +21,36 @@ classifiers = [
 ]
 requires-python = ">=3.11"
 dependencies = [
-    "asyncpg>=0.30.0",
-    "fastapi>=0.115.0",
     "httpx>=0.28.0",
-    "huggingface-hub>=0.29.0",
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.7.0",
+    "pyyaml>=6.0.2",
+    "typer>=0.15.0",
+]
+
+[project.optional-dependencies]
+proxy = [
+    "asyncpg>=0.30.0",
+    "cryptography>=44.0.0",
+    "fastapi>=0.115.0",
     "mcp[cli]>=1.6.0",
-    "numpy>=2.0.0",
-    "onnx>=1.17.0",
-    "onnxruntime>=1.20.0",
     "opentelemetry-api>=1.30.0",
     "opentelemetry-exporter-otlp>=1.30.0",
     "opentelemetry-sdk>=1.30.0",
     "prometheus-client>=0.21.0",
-    "pydantic>=2.10.0",
-    "pydantic-settings>=2.7.0",
-    "pyyaml>=6.0.2",
     "redis>=5.2.0",
     "sqlalchemy[asyncio]>=2.0.38",
-    "tokenizers>=0.21.0",
     "uvicorn[standard]>=0.34.0",
+]
+ml = [
+    "huggingface-hub>=0.29.0",
+    "numpy>=2.0.0",
+    "onnx>=1.17.0",
+    "onnxruntime>=1.20.0",
+    "tokenizers>=0.21.0",
+]
+all = [
+    "mcp-gate[proxy,ml]",
 ]
 
 [project.scripts]

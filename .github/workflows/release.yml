@@ -1,0 +1,39 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: "3.13"
+
+      - name: Build wheel & sdist
+        run: uv build
+
+      - name: Smoke-test core-only wheel (zero proxy/ML extras)
+        run: |
+          uv venv /tmp/core-test-venv
+          uv pip install --python /tmp/core-test-venv/bin/python dist/*.whl
+          /tmp/core-test-venv/bin/mcp-gate --help
+          /tmp/core-test-venv/bin/mcp-gate status
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+
+      - name: Publish to PyPI (when PYPI_PUBLISH repo variable is 'true')
+        if: vars.PYPI_PUBLISH == 'true'
+        uses: pypa/gh-action-pypi-publish@release/v1

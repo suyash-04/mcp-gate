@@ -14,7 +14,7 @@ COPY examples ./examples
 COPY policies.yaml ./policies.yaml
 COPY policies.docker.yaml ./policies.docker.yaml
 
-RUN uv sync --frozen --no-dev
+RUN uv sync --frozen --no-dev --all-extras
 
 EXPOSE 8000 8001 8002
 

@@ -9,7 +9,6 @@ from typing import Annotated
 
 import httpx
 import typer
-import uvicorn
 
 from mcp_gate.config import EnforcementMode, PolicyConfig, Settings, load_policy_config
 from mcp_gate.db.postgres import ToolStatus
@@ -45,6 +44,15 @@ def serve(
     port: Annotated[int, typer.Option(help="Bind port.")] = 8000,
 ) -> None:
     """Run the MCP-Gate Streamable HTTP reverse proxy & gateway."""
+    try:
+        import uvicorn
+    except ImportError as exc:
+        typer.echo(
+            "Error: proxy dependencies are not installed. "
+            "Install with: pip install 'mcp-gate[proxy]'",
+            err=True,
+        )
+        raise typer.Exit(code=1) from exc
     uvicorn.run("mcp_gate.main:app", host=host, port=port)
 
 
