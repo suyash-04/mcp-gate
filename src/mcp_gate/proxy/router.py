@@ -42,6 +42,10 @@ from mcp_gate.proxy.jsonrpc import (
 )
 from mcp_gate.security.classifier import CombinedContextDetector
 from mcp_gate.security.dlp import evaluate_argument_policy
+from mcp_gate.security.output_guard import (
+    OutputGuardVerdict,
+    append_injection_warning,
+)
 from mcp_gate.security.pinning import SchemaPinningEngine
 from mcp_gate.security.step_up import StepUpManager
 from mcp_gate.security.taint import PolicyAction, TaintEvaluation, TaintTracker
@@ -287,6 +291,63 @@ def _extract_output_text_from_jsonrpc(payload: Any) -> str:
         if isinstance(item, dict) and isinstance(item.get("text"), str):
             parts.append(item["text"])
     return "\n".join(parts)
+
+
+def _annotate_buffered_output_warning(
+    upstream: UpstreamBufferedResponse,
+    *,
+    server_id: str,
+    tool_name: str,
+    verdict: OutputGuardVerdict,
+) -> UpstreamBufferedResponse:
+    """Append a security warning content block to a buffered JSON or SSE tools/call response."""
+    if not upstream.body.strip():
+        return upstream
+
+    if "text/event-stream" in upstream.media_type.lower():
+        out_lines: list[str] = []
+        for line in upstream.body.decode("utf-8", errors="replace").splitlines(keepends=True):
+            if line.startswith("data:"):
+                raw_json = line[5:].strip()
+                try:
+                    decoded = json.loads(raw_json)
+                    if isinstance(decoded, dict) and isinstance(decoded.get("result"), dict):
+                        decoded["result"] = append_injection_warning(
+                            decoded["result"],
+                            server_id=server_id,
+                            tool_name=tool_name,
+                            verdict=verdict,
+                        )
+                        encoded = json.dumps(decoded, separators=(",", ":"), ensure_ascii=False)
+                        out_lines.append(f"data: {encoded}\n")
+                        continue
+                except json.JSONDecodeError:
+                    pass
+            out_lines.append(line)
+        new_body = "".join(out_lines).encode("utf-8")
+    else:
+        try:
+            decoded = json.loads(upstream.body)
+        except json.JSONDecodeError:
+            return upstream
+        if not (isinstance(decoded, dict) and isinstance(decoded.get("result"), dict)):
+            return upstream
+        decoded["result"] = append_injection_warning(
+            decoded["result"],
+            server_id=server_id,
+            tool_name=tool_name,
+            verdict=verdict,
+        )
+        new_body = json.dumps(decoded, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+    headers = dict(upstream.headers)
+    headers["content-length"] = str(len(new_body))
+    return UpstreamBufferedResponse(
+        status_code=upstream.status_code,
+        headers=headers,
+        body=new_body,
+        media_type=upstream.media_type,
+    )
 
 
 async def _buffer_and_extract_output_text(
@@ -735,6 +796,19 @@ async def _proxy_request(server_id: str, request: Request) -> Response:
                     verdict = await detector.scan_tool_output(output_text)
                     output_score = verdict.score
                     detector_score = output_score
+                    if verdict.flagged and isinstance(upstream, UpstreamBufferedResponse):
+                        decision = "FLAG_OUTPUT_INJECTION"
+                        if enforcement_mode != EnforcementMode.SHADOW:
+                            upstream = _annotate_buffered_output_warning(
+                                upstream,
+                                server_id=server_id,
+                                tool_name=untrusted_tools[0],
+                                verdict=OutputGuardVerdict(
+                                    flagged=True,
+                                    score=verdict.score,
+                                    reasons=list(verdict.reasons),
+                                ),
+                            )
                 except Exception:
                     logger.exception(
                         "Output injection scan failed for server_id=%s; failing closed",

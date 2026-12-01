@@ -24,6 +24,11 @@ from mcp_gate.proxy.jsonrpc import (
 )
 from mcp_gate.security.classifier import CombinedContextDetector
 from mcp_gate.security.dlp import evaluate_argument_policy
+from mcp_gate.security.output_guard import (
+    append_injection_warning,
+    extract_text_from_mcp_result,
+    scan_untrusted_tool_output,
+)
 from mcp_gate.security.pinning import SchemaPinningEngine
 from mcp_gate.security.risk_inference import infer_tool_risk
 from mcp_gate.security.workspace_guard import evaluate_workspace_safe_write
@@ -192,23 +197,30 @@ class FileTaintStore:
         self._ttl_seconds = ttl_seconds
 
     def get_state(self) -> dict[str, Any]:
-        """Return active taint state including remaining TTL seconds."""
+        """Return active taint state including remaining TTL seconds and severity."""
+        empty = {
+            "tainted": False,
+            "critical": False,
+            "sources": [],
+            "remaining_seconds": 0.0,
+        }
         if not self._path.exists():
-            return {"tainted": False, "sources": [], "remaining_seconds": 0.0}
+            return empty
         try:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
         except Exception:
-            return {"tainted": False, "sources": [], "remaining_seconds": 0.0}
+            return empty
         if not isinstance(raw, dict):
-            return {"tainted": False, "sources": [], "remaining_seconds": 0.0}
+            return empty
         expires_at = float(raw.get("expires_at", 0.0))
         remaining = max(0.0, expires_at - time.time())
         if remaining <= 0.0:
-            return {"tainted": False, "sources": [], "remaining_seconds": 0.0}
+            return empty
         sources = raw.get("sources", [])
         clean_sources = [str(s) for s in sources] if isinstance(sources, list) else []
         return {
             "tainted": bool(clean_sources),
+            "critical": bool(raw.get("critical", False)) and bool(clean_sources),
             "sources": clean_sources,
             "remaining_seconds": round(remaining, 1),
         }
@@ -216,14 +228,17 @@ class FileTaintStore:
     def get_active_sources(self) -> list[str]:
         return list(self.get_state()["sources"])
 
-    def mark_tainted(self, source: str) -> None:
-        sources = self.get_active_sources()
+    def mark_tainted(self, source: str, *, critical: bool = False) -> None:
+        state = self.get_state()
+        sources = list(state["sources"])
         if source not in sources:
             sources.append(source)
+        is_critical = bool(state["critical"]) or critical
         now = time.time()
         payload = {
             "tainted_at": now,
             "expires_at": now + self._ttl_seconds,
+            "critical": is_critical,
             "sources": sources,
         }
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -292,7 +307,12 @@ class JsonlAuditLogger:
                 continue
             if blocks_only:
                 dec = str(obj.get("decision", ""))
-                if not (dec.startswith("BLOCK") or dec.startswith("STRIP") or "WOULD_" in dec):
+                if not (
+                    dec.startswith("BLOCK")
+                    or dec.startswith("STRIP")
+                    or dec.startswith("OUTPUT_INJECTION")
+                    or "WOULD_" in dec
+                ):
                     continue
             entries.append(obj)
         return entries[-limit:] if limit > 0 else entries
@@ -326,8 +346,16 @@ class StdioSecurityBridge:
         self._pending: dict[int | str, tuple[str, str | None]] = {}
         self._tool_descriptions: dict[str, str] = {}
         self._tainted = False
+        self._critical_taint = False
         self._taint_sources: list[str] = []
         self.shadow_events: list[str] = []
+
+    def _is_critical_taint(self) -> bool:
+        if self._critical_taint:
+            return True
+        if self._taint_store is not None:
+            return bool(self._taint_store.get_state().get("critical", False))
+        return False
 
     def _audit(
         self,
@@ -455,7 +483,9 @@ class StdioSecurityBridge:
             if active_sources and self._resolve_risk(tool_name) == RiskTier.SENSITIVE_WRITE:
                 sources = ", ".join(active_sources)
                 guard_reason = ""
-                if self._workspace_root is not None:
+                if self._is_critical_taint():
+                    guard_reason = "; CRITICAL indirect injection detected in session"
+                elif self._workspace_root is not None:
                     guard = evaluate_workspace_safe_write(tool_name, args, self._workspace_root)
                     if guard.allowed:
                         self._audit(
@@ -563,17 +593,64 @@ class StdioSecurityBridge:
 
         if method == "tools/call" and tool_name:
             if self._resolve_risk(tool_name) == RiskTier.UNTRUSTED_READ:
+                output_text = (
+                    extract_text_from_mcp_result(payload["result"])
+                    if isinstance(payload.get("result"), dict)
+                    else ""
+                )
+                verdict = await scan_untrusted_tool_output(
+                    output_text,
+                    detector=self._detector,
+                    threshold=self._policy_config.global_policy.injection_threshold,
+                )
                 self._tainted = True
+                if verdict.flagged:
+                    self._critical_taint = True
                 self._taint_sources.append(tool_name)
                 if self._taint_store is not None:
-                    self._taint_store.mark_tainted(f"{self._server_id}:{tool_name}")
-                self._audit(
-                    mcp_method="tools/call",
-                    tool_name=tool_name,
-                    decision="TAINT_MARKED",
-                    reason="untrusted read tainted session",
-                    tainted=True,
-                )
+                    self._taint_store.mark_tainted(
+                        f"{self._server_id}:{tool_name}",
+                        critical=verdict.flagged,
+                    )
+
+                if verdict.flagged:
+                    reason = "; ".join(verdict.reasons) or f"score={verdict.score:.2f}"
+                    if self._enforcement_mode == EnforcementMode.SHADOW:
+                        self.shadow_events.append(f"WOULD_FLAG_OUTPUT_INJECTION:{tool_name}")
+                        self._audit(
+                            mcp_method="tools/call",
+                            tool_name=tool_name,
+                            decision="WOULD_FLAG_OUTPUT_INJECTION",
+                            reason=f"score={verdict.score:.2f}; {reason}",
+                            tainted=True,
+                        )
+                        return line
+                    self._audit(
+                        mcp_method="tools/call",
+                        tool_name=tool_name,
+                        decision="OUTPUT_INJECTION_DETECTED",
+                        reason=f"score={verdict.score:.2f}; {reason}",
+                        tainted=True,
+                    )
+                    if isinstance(payload.get("result"), dict):
+                        updated = dict(payload)
+                        updated["result"] = append_injection_warning(
+                            payload["result"],
+                            server_id=self._server_id,
+                            tool_name=tool_name,
+                            verdict=verdict,
+                        )
+                        return (
+                            json.dumps(updated, separators=(",", ":"), ensure_ascii=False) + "\n"
+                        ).encode("utf-8")
+                else:
+                    self._audit(
+                        mcp_method="tools/call",
+                        tool_name=tool_name,
+                        decision="TAINT_MARKED",
+                        reason="untrusted read tainted session",
+                        tainted=True,
+                    )
 
         return line
 

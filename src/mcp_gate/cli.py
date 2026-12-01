@@ -288,8 +288,9 @@ def status(
 
     taint_state = FileTaintStore(eff_taint).get_state()
     if taint_state["tainted"]:
+        level = "TAINTED (CRITICAL)" if taint_state.get("critical") else "TAINTED"
         typer.echo(
-            f"Taint:  TAINTED (sources={taint_state['sources']}, "
+            f"Taint:  {level} (sources={taint_state['sources']}, "
             f"ttl={taint_state['remaining_seconds']}s)"
         )
     else:
