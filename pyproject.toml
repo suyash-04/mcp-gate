@@ -3,8 +3,8 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "mcp-gate"
-version = "0.2.1"
+name = "mcp-gate-proxy"
+version = "0.2.2"
 description = "Zero-trust, protocol-layer security reverse proxy and stdio sidecar for the Model Context Protocol (MCP)"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -50,11 +50,12 @@ ml = [
     "tokenizers>=0.21.0",
 ]
 all = [
-    "mcp-gate[proxy,ml]",
+    "mcp-gate-proxy[proxy,ml]",
 ]
 
 [project.scripts]
 mcp-gate = "mcp_gate.cli:main"
+mcp-gate-proxy = "mcp_gate.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/suyash-04/mcp-gate"
@@ -63,7 +64,7 @@ Issues = "https://github.com/suyash-04/mcp-gate/issues"
 
 [dependency-groups]
 dev = [
-    "mcp-gate[all]",
+    "mcp-gate-proxy[all]",
     "pytest>=8.3.0",
     "pytest-asyncio>=0.25.0",
     "ruff>=0.9.0",

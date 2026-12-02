@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-DEFAULT_GIT_SOURCE = "git+https://github.com/suyash-04/mcp-gate.git"
+DEFAULT_PYPI_PACKAGE = "mcp-gate-proxy"
 
 
 @dataclass(slots=True)
@@ -71,7 +71,7 @@ def _build_wrap_prefix(
         base.extend(["--mode", mode])
     base.append("--")
     if runner == "uvx":
-        return ["uvx", "--from", DEFAULT_GIT_SOURCE, "mcp-gate", *base]
+        return ["uvx", "--from", DEFAULT_PYPI_PACKAGE, "mcp-gate", *base]
     return ["mcp-gate", *base]
 
 

@@ -49,8 +49,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for deep technical details.
 No Docker, Postgres, or YAML required — `mcp-gate` auto-infers tool risk tiers (`UNTRUSTED_READ` vs `SENSITIVE_WRITE`), pins schemas in `~/.mcp-gate/pins.json`, runs outbound secret DLP, shares cross-server session taint via `~/.mcp-gate/taint.json`, and allows safe in-workspace code edits while still blocking sensitive files (`.env*`, `.git/hooks`, `.ssh`, `*.key`), path escapes, shell execution, and external writes (pass `--strict-taint` to block all writes when tainted):
 
 ```bash
-# Install globally as a CLI tool directly from GitHub
-uv tool install git+https://github.com/suyash-04/mcp-gate.git
+# Install globally from PyPI (lightweight 5-dep core, zero Docker)
+uv tool install mcp-gate-proxy
+# or run directly without installing: uvx mcp-gate-proxy init --dry-run
 
 # Auto-wrap all local stdio MCP servers across Claude Code, Cursor, OpenCode, Antigravity, Claude Desktop
 mcp-gate init --dry-run   # preview changes first
