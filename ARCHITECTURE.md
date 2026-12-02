@@ -32,6 +32,14 @@
 - **Stage B (~21ms p95 CPU ONNX):** Dynamic INT8-quantized `protectai/deberta-v3-base-prompt-injection-v2` with sliding-window chunking (`512` tokens, `64`-token overlap).
 - Runs on individual tools, the concatenated multi-server tool catalog (*ShareLock*-style split poisoning), and `UNTRUSTED_READ` tool outputs.
 
-### 2.5 Observability & Security Console (`src/mcp_gate/observability/telemetry.py`, `src/mcp_gate/admin/api.py`, `dashboard/`)
-- Emits `mcp_gate.intercept` OpenTelemetry spans (`none`, `console`, or `otlp` exporter).
-- Exposes Admin REST endpoints (`/admin/audit`, `/admin/tools`, `/admin/tools/{id}/approve`, `/admin/approvals/pending`, `/admin/approvals/{id}/resolve`) consumed by the React + TypeScript + Vite + Tailwind Security Console.
+### 2.5 Observability, Audit Ledger & Security Console (`src/mcp_gate/observability/`, `src/mcp_gate/admin/api.py`, `dashboard/`)
+- Emits `mcp_gate.intercept` OpenTelemetry spans (`none`, `console`, or `otlp` exporter for Jaeger) and Prometheus `/metrics`.
+- Writes SHA-256 hash-chained, Ed25519-signed audit rows (`GET /admin/audit/verify`, `mcp-gate verify-audit`) using persistent keys (`0600` local/volume or env/KMS override).
+- Exposes Admin REST + WebSocket (`WS /admin/ws`) endpoints (`/admin/audit`, `/admin/tools`, `/admin/tools/{id}/approve`, `/admin/approvals/pending`, `/admin/approvals/{id}/resolve`) consumed by the React + TypeScript + Vite + Tailwind Security Console.
+
+### 2.6 Zero-Docker Local `stdio` Sidecar & Coding-Agent Onboarding (`v0.2`)
+- **`proxy/stdio_bridge.py`:** Line-delimited JSON-RPC 2.0 sidecar (`mcp-gate wrap -- <cmd>`) with `JsonFilePinningStore` (POSIX file-locked, atomic merge-on-save `~/.mcp-gate/pins.json`), `FileTaintStore` (shared cross-subprocess TTL taint in `~/.mcp-gate/taint.json`), and `JsonlAuditLogger` (redacted `0600` `~/.mcp-gate/audit.jsonl`).
+- **`security/risk_inference.py`:** Zero-YAML default risk-tier classification (`SENSITIVE_WRITE`, `UNTRUSTED_READ`, `TRUSTED_READ`) from tool names and descriptions.
+- **`security/workspace_guard.py`:** Allows tainted local code edits strictly inside `--workspace` while blocking sensitive paths (`.env*`, `.git/hooks`, `.git/config`, `.ssh`, `*.key`), path-traversal/symlink escapes, and all destructive/exec/external writes.
+- **`security/output_guard.py`:** Real-time indirect prompt-injection guard on `UNTRUSTED_READ` tool responses—appends a trailing `[MCP-GATE SECURITY WARNING]` content block (preserving `content[0]` JSON compatibility) and escalates local taint to `CRITICAL`.
+- **`ide_config.py` & `cli.py`:** Lossless, reversible auto-wrapping (`mcp-gate init` / `unwrap`) for Claude Code, Claude Desktop, Cursor, Antigravity (`agy`), and OpenCode, plus local CLI observability (`status`, `pins --diff`, `approve`, `logs`, `reset-taint`).

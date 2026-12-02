@@ -61,6 +61,8 @@ async def test_combined_context_catches_split_instruction_fragments() -> None:
 
 
 async def test_real_onnx_int8_classifier_scores_benign_vs_injection() -> None:
+    pytest.importorskip("onnxruntime")
+    pytest.importorskip("tokenizers")
     settings = Settings()
     if not (settings.onnx_model_path.exists() and settings.onnx_tokenizer_path.exists()):
         pytest.skip("INT8 ONNX model not exported; run scripts/export_onnx.py")

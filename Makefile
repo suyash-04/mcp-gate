@@ -7,7 +7,7 @@ down:
 	docker compose down
 
 test:
-	uv run pytest -v
+	uv run --all-extras pytest -v
 
 lint:
 	uv run ruff check .

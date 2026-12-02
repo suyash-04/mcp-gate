@@ -33,14 +33,13 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for deep technical details.
 
 ## Screenshots
 
-<!-- Replace the placeholders below with your captured screenshots/GIFs -->
 | Security Console — Live Step-Up Approval Queue | Tool Pins & Rug-Pull Diff Quarantine |
 | :---: | :---: |
-| ![Step-Up Queue Placeholder](docs/screenshots/step_up_queue.png) | ![Tool Pins Placeholder](docs/screenshots/tool_pins_diff.png) |
+| ![Security Console Step-Up Approval Queue](docs/screenshots/step_up_queue.png) | ![Tool Pins & Rug-Pull Diff Quarantine](docs/screenshots/tool_pins_diff.png) |
 
 | Live Gemini / LLM Agent Demo (`--live-llm`) | Jaeger OpenTelemetry Trace (`mcp_gate.intercept`) |
 | :---: | :---: |
-| ![Live LLM Demo Placeholder](docs/screenshots/live_llm_demo.png) | ![Jaeger Trace Placeholder](docs/screenshots/jaeger_trace.png) |
+| ![Live Gemini Flash Lite Agent Demo](docs/screenshots/live_llm_demo.png) | ![Jaeger OpenTelemetry BLOCK_RUG_PULL Trace](docs/screenshots/jaeger_trace.png) |
 
 ---
 
@@ -154,12 +153,12 @@ Commit-pinned source-code audit conducted **December 2026** (exact SHAs recorded
 
 ---
 
-## Scope & v0.2 Roadmap
+## Scope & v0.3 Roadmap
 
-`v0.1` is intentionally focused on protocol-layer taint tracking, combined-context poisoning detection, and zero-trust auditability. Planned `v0.2` items:
+`v0.2` delivers protocol-layer taint tracking, combined-context split-poisoning detection, real-time indirect prompt-injection output guarding, workspace-safe local taint allowlisting, zero-Docker `stdio` onboarding (`mcp-gate init` / `wrap` / `status` / `pins` / `approve` / `logs`), and lightweight core vs. `[proxy]`/`[ml]` packaging. Planned `v0.3` items for multi-tenant team deployments:
 - **Multi-user OAuth 2.1 / OIDC RBAC** and high-concurrency SSE soak testing.
-- **Fine-grained capability attenuation** (moving beyond binary session taint to internal-domain allowlists and CaMeL-style data-flow isolation to minimize HITL approval fatigue).
 - **KMS-backed key rotation (`kid`)** for multi-replica deployments.
+- **Data-flow isolation (CaMeL-style capability attenuation)** for complex multi-agent workflows.
 
 ---
 
@@ -167,7 +166,7 @@ Commit-pinned source-code audit conducted **December 2026** (exact SHAs recorded
 
 ```bash
 make lint          # uv run ruff check . && uv run ruff format --check .
-make test          # uv run pytest -v (52 unit + integration tests)
+make test          # uv run --all-extras pytest -v (64 unit + integration tests)
 make benchmark     # Re-run 60-scenario + 20-scenario hard evasion benchmark
 make attack-demo   # Run unprotected vs MCP-Gate exfiltration demo
 make up / down     # Start / stop full Docker Compose stack

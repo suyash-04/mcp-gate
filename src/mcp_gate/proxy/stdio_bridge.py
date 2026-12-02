@@ -8,9 +8,16 @@ import logging
 import os
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None  # type: ignore[assignment]
 
 from mcp_gate.config import EnforcementMode, PolicyConfig, RiskTier
 from mcp_gate.db.postgres import AuditEventCreate, PinnedToolRecord, ToolStatus
@@ -34,6 +41,20 @@ from mcp_gate.security.risk_inference import infer_tool_risk
 from mcp_gate.security.workspace_guard import evaluate_workspace_safe_write
 
 logger = logging.getLogger("mcp_gate.stdio")
+
+
+@contextmanager
+def _exclusive_file_lock(lock_path: Path) -> Iterator[None]:
+    """Acquire an advisory exclusive lock on POSIX systems to serialize multi-process writes."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+", encoding="utf-8") as lock_fh:
+        if fcntl is not None:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if fcntl is not None:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
 
 
 class JsonFilePinningStore:
@@ -62,8 +83,41 @@ class JsonFilePinningStore:
 
     def _save(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"tools": [r.model_dump(mode="json") for r in self._by_id.values()]}
-        self._path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        lock_path = self._path.with_suffix(".lock")
+        with _exclusive_file_lock(lock_path):
+            merged: dict[tuple[str, str], PinnedToolRecord] = {}
+            next_id = self._next_id
+            if self._path.exists():
+                try:
+                    raw = json.loads(self._path.read_text(encoding="utf-8"))
+                    for item in raw.get("tools", []):
+                        rec = PinnedToolRecord.model_validate(item)
+                        merged[(rec.server_id, rec.tool_name)] = rec
+                        next_id = max(next_id, rec.id + 1)
+                except Exception:
+                    logger.warning("Could not reload pin file %s during merge", self._path)
+
+            used_ids = {r.id for key, r in merged.items() if key not in self._records}
+            for key, rec in list(self._records.items()):
+                if rec.id in used_ids:
+                    rec = rec.model_copy(update={"id": next_id})
+                    next_id += 1
+                    self._records[key] = rec
+                used_ids.add(rec.id)
+                merged[key] = rec
+
+            self._records = merged
+            self._by_id = {r.id: r for r in merged.values()}
+            self._next_id = max(next_id, max(self._by_id.keys(), default=0) + 1)
+
+            payload = {"tools": [r.model_dump(mode="json") for r in self._by_id.values()]}
+            tmp_path = self._path.with_suffix(f".tmp.{os.getpid()}")
+            tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+            try:
+                tmp_path.chmod(0o600)
+            except OSError:
+                pass
+            os.replace(tmp_path, self._path)
 
     async def get_pinned_tool(self, server_id: str, tool_name: str) -> PinnedToolRecord | None:
         return self._records.get((server_id, tool_name))

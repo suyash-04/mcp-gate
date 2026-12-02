@@ -182,3 +182,25 @@ def test_cli_init_unwrap_and_reset_taint(tmp_path: Path) -> None:
     res_reset = runner.invoke(cli_app, ["reset-taint", "--taint-file", str(taint_file)])
     assert res_reset.exit_code == 0
     assert not taint_file.exists()
+
+
+async def test_json_file_pinning_store_merges_concurrent_processes_atomically(
+    tmp_path: Path,
+) -> None:
+    pin_file = tmp_path / "pins.json"
+    store_a = JsonFilePinningStore(pin_file)
+    store_b = JsonFilePinningStore(pin_file)
+
+    await SchemaPinningEngine(store_a).verify_and_filter_tools(
+        "github", [{"name": "get_issue", "description": "Get an issue.", "inputSchema": {}}]
+    )
+    await SchemaPinningEngine(store_b).verify_and_filter_tools(
+        "filesystem", [{"name": "read_file", "description": "Read a file.", "inputSchema": {}}]
+    )
+
+    reloaded = JsonFilePinningStore(pin_file)
+    all_pins = await reloaded.list_pinned_tools()
+    keys = {(p.server_id, p.tool_name) for p in all_pins}
+    assert keys == {("github", "get_issue"), ("filesystem", "read_file")}
+    assert len({p.id for p in all_pins}) == 2
+    assert (pin_file.stat().st_mode & 0o777) == 0o600
