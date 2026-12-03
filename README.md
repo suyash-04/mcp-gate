@@ -46,7 +46,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for deep technical details.
 ## 60-Second Quickstart
 
 ### Option A: Zero-Docker Local Coding Agent Protection (Claude Code, Cursor, OpenCode, Antigravity, Claude Desktop)
-No Docker, Postgres, or YAML required — `mcp-gate` auto-infers tool risk tiers (`UNTRUSTED_READ` vs `SENSITIVE_WRITE`), pins schemas in `~/.mcp-gate/pins.json`, runs outbound secret DLP, shares cross-server session taint via `~/.mcp-gate/taint.json`, and allows safe in-workspace code edits while still blocking sensitive files (`.env*`, `.git/hooks`, `.ssh`, `*.key`), path escapes, shell execution, and external writes (pass `--strict-taint` to block all writes when tainted):
+No Docker, Postgres, or YAML required — `mcp-gate` auto-infers tool risk tiers (`UNTRUSTED_READ` vs `SENSITIVE_WRITE`, including MCP tool annotations), pins schemas in `~/.mcp-gate/pins.json`, scans `tools/call`, `resources/read`, and `prompts/get` outputs for indirect injection, runs outbound secret DLP, shares cross-server session taint via `~/.mcp-gate/taint.json`, and allows safe in-workspace code edits while still blocking sensitive/delayed-execution files (`.env*`, `.git/hooks`, `.ssh`, `*.key`, `Makefile`, `package.json`, `Dockerfile`, `.github/workflows/*`, `*.sh`), path escapes, shell execution, and external writes (pass `--strict-taint` to block all writes when tainted):
 
 ```bash
 # Install globally from PyPI (lightweight 5-dep core, zero Docker)
@@ -56,6 +56,9 @@ uv tool install mcp-gate-proxy
 # Auto-wrap all local stdio MCP servers across Claude Code, Cursor, OpenCode, Antigravity, Claude Desktop
 mcp-gate init --dry-run   # preview changes first
 mcp-gate init             # wrap all detected agent configs (reversible with `mcp-gate unwrap`)
+
+# Or wrap any official stdio MCP server directly (e.g., Anthropic's filesystem server)
+uvx mcp-gate-proxy wrap --server-id fs -- npx -y @modelcontextprotocol/server-filesystem .
 
 # Inspect local taint state, pinned tools, rug-pull diffs, and redacted audit logs
 mcp-gate status
