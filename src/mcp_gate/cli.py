@@ -49,7 +49,7 @@ def serve(
     except ImportError as exc:
         typer.echo(
             "Error: proxy dependencies are not installed. "
-            "Install with: pip install 'mcp-gate[proxy]'",
+            "Install with: pip install 'mcp-gate-proxy[proxy]'",
             err=True,
         )
         raise typer.Exit(code=1) from exc
@@ -100,6 +100,13 @@ def wrap(
         Path | None,
         typer.Option(help="Local redacted JSONL audit log file."),
     ] = None,
+    enable_ml: Annotated[
+        bool,
+        typer.Option(
+            "--enable-ml",
+            help="Enable optional Stage-B INT8 ONNX classifier (requires mcp-gate-proxy[ml]).",
+        ),
+    ] = False,
     policies: Annotated[
         Path | None,
         typer.Option(help="Optional policies.yaml for tool risk tiers and DLP rules."),
@@ -128,15 +135,18 @@ def wrap(
     )
 
     classifier = None
-    if settings.onnx_model_path.exists() and settings.onnx_tokenizer_path.exists():
-        classifier = get_cached_onnx_classifier(
-            model_path=settings.onnx_model_path,
-            tokenizer_path=settings.onnx_tokenizer_path,
-            max_tokens=settings.onnx_max_tokens,
-            stride_overlap=settings.onnx_stride_overlap,
-            intra_op_threads=settings.onnx_intra_op_threads,
-            max_chunks=settings.onnx_max_chunks,
-        )
+    if enable_ml and settings.onnx_model_path.exists() and settings.onnx_tokenizer_path.exists():
+        try:
+            classifier = get_cached_onnx_classifier(
+                model_path=settings.onnx_model_path,
+                tokenizer_path=settings.onnx_tokenizer_path,
+                max_tokens=settings.onnx_max_tokens,
+                stride_overlap=settings.onnx_stride_overlap,
+                intra_op_threads=settings.onnx_intra_op_threads,
+                max_chunks=settings.onnx_max_chunks,
+            )
+        except RuntimeError as exc:
+            typer.echo(f"Warning: {exc}; falling back to Stage A heuristics.", err=True)
 
     detector = CombinedContextDetector(
         classifier=classifier,

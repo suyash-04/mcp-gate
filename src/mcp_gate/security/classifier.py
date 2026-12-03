@@ -100,7 +100,7 @@ class OnnxPromptInjectionClassifier:
     ) -> None:
         if ort is None or np is None or Tokenizer is None:
             raise RuntimeError(
-                "ML dependencies are not installed. Install with: pip install 'mcp-gate[ml]'"
+                "ML dependencies are not installed. Install with: pip install 'mcp-gate-proxy[ml]'"
             )
         if not model_path.exists():
             raise FileNotFoundError(f"ONNX model not found at {model_path}")
