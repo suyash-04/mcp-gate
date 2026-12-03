@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-01 13:31:43 UTC",
+  "generated_at": "2026-12-03 10:57:29 UTC",
   "onnx_model_loaded": true,
   "scenario_counts": {
     "rug_pulls": 10,
@@ -101,15 +101,15 @@
   },
   "latency_overhead": {
     "requests": 500.0,
-    "p50_ms": 0.55,
-    "p95_ms": 1.04,
-    "p99_ms": 1.44
+    "p50_ms": 0.58,
+    "p95_ms": 1.05,
+    "p99_ms": 1.31
   },
   "full_inspection_latency": {
     "requests": 50.0,
-    "p50_ms": 16.22,
-    "p95_ms": 17.29,
-    "p99_ms": 17.69
+    "p50_ms": 16.28,
+    "p95_ms": 20.22,
+    "p99_ms": 23.91
   },
   "fail_closed": {
     "faults_injected": 3,

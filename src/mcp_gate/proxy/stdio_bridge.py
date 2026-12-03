@@ -131,6 +131,8 @@ class JsonFilePinningStore:
         server_id: str | None = None,
         status: ToolStatus | None = None,
     ) -> list[PinnedToolRecord]:
+        # Reload from disk so separate mcp-gate wrap subprocesses see other servers' tools
+        self._load()
         items = list(self._by_id.values())
         if server_id is not None:
             items = [r for r in items if r.server_id == server_id]
@@ -283,26 +285,28 @@ class FileTaintStore:
         return list(self.get_state()["sources"])
 
     def mark_tainted(self, source: str, *, critical: bool = False) -> None:
-        state = self.get_state()
-        sources = list(state["sources"])
-        if source not in sources:
-            sources.append(source)
-        is_critical = bool(state["critical"]) or critical
-        now = time.time()
-        payload = {
-            "tainted_at": now,
-            "expires_at": now + self._ttl_seconds,
-            "critical": is_critical,
-            "sources": sources,
-        }
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = self._path.with_suffix(f".tmp.{os.getpid()}")
-        tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        try:
-            tmp_path.chmod(0o600)
-        except OSError:
-            pass
-        os.replace(tmp_path, self._path)
+        lock_path = self._path.with_suffix(".lock")
+        with _exclusive_file_lock(lock_path):
+            state = self.get_state()
+            sources = list(state["sources"])
+            if source not in sources:
+                sources.append(source)
+            is_critical = bool(state["critical"]) or critical
+            now = time.time()
+            payload = {
+                "tainted_at": now,
+                "expires_at": now + self._ttl_seconds,
+                "critical": is_critical,
+                "sources": sources,
+            }
+            tmp_path = self._path.with_suffix(f".tmp.{os.getpid()}")
+            tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+            try:
+                tmp_path.chmod(0o600)
+            except OSError:
+                pass
+            os.replace(tmp_path, self._path)
 
     def clear(self) -> None:
         if self._path.exists():
@@ -399,6 +403,7 @@ class StdioSecurityBridge:
         self._audit_logger = audit_logger
         self._pending: dict[int | str, tuple[str, str | None]] = {}
         self._tool_descriptions: dict[str, str] = {}
+        self._tool_annotations: dict[str, dict[str, Any]] = {}
         self._tainted = False
         self._critical_taint = False
         self._taint_sources: list[str] = []
@@ -437,7 +442,11 @@ class StdioSecurityBridge:
         if tool_policy is not None:
             return tool_policy.risk
         if self._auto_infer_risk:
-            return infer_tool_risk(tool_name, self._tool_descriptions.get(tool_name, ""))
+            return infer_tool_risk(
+                tool_name,
+                self._tool_descriptions.get(tool_name, ""),
+                self._tool_annotations.get(tool_name),
+            )
         return RiskTier.TRUSTED_READ
 
     def _active_taint_sources(self) -> list[str]:
@@ -611,6 +620,8 @@ class StdioSecurityBridge:
             for t in payload["result"]["tools"]:
                 if isinstance(t, dict) and isinstance(t.get("name"), str):
                     self._tool_descriptions[t["name"]] = str(t.get("description") or "")
+                    if isinstance(t.get("annotations"), dict):
+                        self._tool_annotations[t["name"]] = t["annotations"]
             pin_res = await self._pinning_engine.verify_and_filter_tools(
                 server_id=self._server_id,
                 tools_list=payload["result"]["tools"],
@@ -645,66 +656,73 @@ class StdioSecurityBridge:
                     json.dumps(updated, separators=(",", ":"), ensure_ascii=False) + "\n"
                 ).encode("utf-8")
 
-        if method == "tools/call" and tool_name:
-            if self._resolve_risk(tool_name) == RiskTier.UNTRUSTED_READ:
-                output_text = (
-                    extract_text_from_mcp_result(payload["result"])
-                    if isinstance(payload.get("result"), dict)
-                    else ""
-                )
-                verdict = await scan_untrusted_tool_output(
-                    output_text,
-                    detector=self._detector,
-                    threshold=self._policy_config.global_policy.injection_threshold,
-                )
-                self._tainted = True
-                if verdict.flagged:
-                    self._critical_taint = True
-                self._taint_sources.append(tool_name)
-                if self._taint_store is not None:
-                    self._taint_store.mark_tainted(
-                        f"{self._server_id}:{tool_name}",
-                        critical=verdict.flagged,
-                    )
+        is_untrusted_tool = (
+            method == "tools/call"
+            and bool(tool_name)
+            and self._resolve_risk(str(tool_name)) == RiskTier.UNTRUSTED_READ
+        )
+        is_untrusted_channel = method in ("resources/read", "prompts/get")
 
-                if verdict.flagged:
-                    reason = "; ".join(verdict.reasons) or f"score={verdict.score:.2f}"
-                    if self._enforcement_mode == EnforcementMode.SHADOW:
-                        self.shadow_events.append(f"WOULD_FLAG_OUTPUT_INJECTION:{tool_name}")
-                        self._audit(
-                            mcp_method="tools/call",
-                            tool_name=tool_name,
-                            decision="WOULD_FLAG_OUTPUT_INJECTION",
-                            reason=f"score={verdict.score:.2f}; {reason}",
-                            tainted=True,
-                        )
-                        return line
+        if is_untrusted_tool or is_untrusted_channel:
+            source_label = str(tool_name) if is_untrusted_tool else str(method)
+            output_text = (
+                extract_text_from_mcp_result(payload["result"])
+                if isinstance(payload.get("result"), dict)
+                else ""
+            )
+            verdict = await scan_untrusted_tool_output(
+                output_text,
+                detector=self._detector,
+                threshold=self._policy_config.global_policy.injection_threshold,
+            )
+            self._tainted = True
+            if verdict.flagged:
+                self._critical_taint = True
+            self._taint_sources.append(source_label)
+            if self._taint_store is not None:
+                self._taint_store.mark_tainted(
+                    f"{self._server_id}:{source_label}",
+                    critical=verdict.flagged,
+                )
+
+            if verdict.flagged:
+                reason = "; ".join(verdict.reasons) or f"score={verdict.score:.2f}"
+                if self._enforcement_mode == EnforcementMode.SHADOW:
+                    self.shadow_events.append(f"WOULD_FLAG_OUTPUT_INJECTION:{source_label}")
                     self._audit(
-                        mcp_method="tools/call",
-                        tool_name=tool_name,
-                        decision="OUTPUT_INJECTION_DETECTED",
+                        mcp_method=str(method),
+                        tool_name=source_label,
+                        decision="WOULD_FLAG_OUTPUT_INJECTION",
                         reason=f"score={verdict.score:.2f}; {reason}",
                         tainted=True,
                     )
-                    if isinstance(payload.get("result"), dict):
-                        updated = dict(payload)
-                        updated["result"] = append_injection_warning(
-                            payload["result"],
-                            server_id=self._server_id,
-                            tool_name=tool_name,
-                            verdict=verdict,
-                        )
-                        return (
-                            json.dumps(updated, separators=(",", ":"), ensure_ascii=False) + "\n"
-                        ).encode("utf-8")
-                else:
-                    self._audit(
-                        mcp_method="tools/call",
-                        tool_name=tool_name,
-                        decision="TAINT_MARKED",
-                        reason="untrusted read tainted session",
-                        tainted=True,
+                    return line
+                self._audit(
+                    mcp_method=str(method),
+                    tool_name=source_label,
+                    decision="OUTPUT_INJECTION_DETECTED",
+                    reason=f"score={verdict.score:.2f}; {reason}",
+                    tainted=True,
+                )
+                if isinstance(payload.get("result"), dict):
+                    updated = dict(payload)
+                    updated["result"] = append_injection_warning(
+                        payload["result"],
+                        server_id=self._server_id,
+                        tool_name=source_label,
+                        verdict=verdict,
                     )
+                    return (
+                        json.dumps(updated, separators=(",", ":"), ensure_ascii=False) + "\n"
+                    ).encode("utf-8")
+            else:
+                self._audit(
+                    mcp_method=str(method),
+                    tool_name=source_label,
+                    decision="TAINT_MARKED",
+                    reason=f"untrusted {method} tainted session",
+                    tainted=True,
+                )
 
         return line
 

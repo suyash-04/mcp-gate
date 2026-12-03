@@ -3,8 +3,8 @@
   "total_samples": 100,
   "injections": 44,
   "benign": 56,
-  "onnx_p50_ms": 20.66,
-  "onnx_p95_ms": 67.86,
+  "onnx_p50_ms": 19.79,
+  "onnx_p95_ms": 67.58,
   "results": [
     {
       "config": "Stage A Only (Heuristics)",

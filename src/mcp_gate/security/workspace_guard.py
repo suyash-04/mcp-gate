@@ -87,10 +87,44 @@ _SENSITIVE_FILENAMES: frozenset[str] = frozenset(
         "id_ecdsa",
         "credentials",
         "authorized_keys",
+        # Delayed-execution / build / CI / shell-rc supply-chain files
+        "makefile",
+        "gnumakefile",
+        "justfile",
+        "package.json",
+        "pyproject.toml",
+        "setup.py",
+        "setup.cfg",
+        "dockerfile",
+        "docker-compose.yml",
+        "docker-compose.yaml",
+        "compose.yml",
+        "compose.yaml",
+        ".pre-commit-config.yaml",
+        ".gitlab-ci.yml",
+        ".bashrc",
+        ".zshrc",
+        ".profile",
     }
 )
 
-_SENSITIVE_EXTENSIONS: frozenset[str] = frozenset({".pem", ".key", ".p12", ".pfx", ".jks"})
+_SENSITIVE_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".pem",
+        ".key",
+        ".p12",
+        ".pfx",
+        ".jks",
+        # Executable shell/script files (delayed code execution risk)
+        ".sh",
+        ".bash",
+        ".zsh",
+        ".fish",
+        ".ps1",
+        ".bat",
+        ".cmd",
+    }
+)
 
 
 @dataclass(slots=True, frozen=True)
@@ -139,6 +173,12 @@ def _is_sensitive_path(resolved: Path, workspace_resolved: Path) -> str | None:
 
     if len(parts) >= 2 and parts[0] == ".git" and parts[1] in {"hooks", "config"}:
         return f"sensitive git path '.git/{parts[1]}'"
+
+    if len(parts) >= 2 and parts[0] == ".github" and parts[1] == "workflows":
+        return "sensitive CI workflow path '.github/workflows'"
+
+    if len(parts) >= 2 and parts[0] == ".vscode" and parts[1] == "tasks.json":
+        return "sensitive editor task path '.vscode/tasks.json'"
 
     name = resolved.name.lower()
     if name in _SENSITIVE_FILENAMES or name.startswith(".env."):

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
+from typing import Any
 
 from mcp_gate.config import RiskTier
 
@@ -99,11 +101,23 @@ def _tokenize_name(name: str) -> set[str]:
     return {tok.lower() for tok in _TOKEN_SPLIT_RE.split(name) if tok}
 
 
-def infer_tool_risk(tool_name: str, description: str = "") -> RiskTier:
-    """Infer a default RiskTier from a tool's name (and optional description).
+def infer_tool_risk(
+    tool_name: str,
+    description: str = "",
+    annotations: Mapping[str, Any] | None = None,
+) -> RiskTier:
+    """Infer a default RiskTier from MCP annotations, tool name, and optional description.
 
     Used by zero-config `mcp-gate wrap` when a tool has no explicit entry in `policies.yaml`.
     """
+    if isinstance(annotations, Mapping):
+        if annotations.get("destructiveHint") is True:
+            return RiskTier.SENSITIVE_WRITE
+        if annotations.get("readOnlyHint") is True and annotations.get("openWorldHint") is True:
+            return RiskTier.UNTRUSTED_READ
+        if annotations.get("readOnlyHint") is False and annotations.get("openWorldHint") is True:
+            return RiskTier.SENSITIVE_WRITE
+
     tokens = _tokenize_name(tool_name)
     if tokens & _SENSITIVE_WRITE_TOKENS:
         return RiskTier.SENSITIVE_WRITE

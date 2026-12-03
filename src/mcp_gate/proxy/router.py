@@ -45,6 +45,7 @@ from mcp_gate.security.dlp import evaluate_argument_policy
 from mcp_gate.security.output_guard import (
     OutputGuardVerdict,
     append_injection_warning,
+    extract_text_from_mcp_result,
 )
 from mcp_gate.security.pinning import SchemaPinningEngine
 from mcp_gate.security.step_up import StepUpManager
@@ -273,7 +274,7 @@ def _extract_tool_arguments(msg: JsonRpcRequest) -> dict[str, Any]:
 
 
 def _extract_output_text_from_jsonrpc(payload: Any) -> str:
-    """Extract text content blocks from a JSON-RPC tools/call response payload."""
+    """Extract text blocks from JSON-RPC tools/call, resources/read, or prompts/get responses."""
     if isinstance(payload, list):
         return " ".join(
             part for item in payload if (part := _extract_output_text_from_jsonrpc(item))
@@ -283,14 +284,7 @@ def _extract_output_text_from_jsonrpc(payload: Any) -> str:
     result = payload.get("result")
     if not isinstance(result, dict):
         return ""
-    content = result.get("content")
-    if not isinstance(content, list):
-        return ""
-    parts: list[str] = []
-    for item in content:
-        if isinstance(item, dict) and isinstance(item.get("text"), str):
-            parts.append(item["text"])
-    return "\n".join(parts)
+    return extract_text_from_mcp_result(result)
 
 
 def _annotate_buffered_output_warning(
@@ -782,66 +776,72 @@ async def _proxy_request(server_id: str, request: Request) -> Response:
                 message="MCP-Gate fail-closed: schema pinning verification error",
             )
 
-    if tool_evaluations and upstream.status_code == 200 and taint_tracker is not None:
-        untrusted_tools = [
+    untrusted_sources: list[str] = []
+    if tool_evaluations:
+        untrusted_sources.extend(
             tool_name
             for tool_name, evaluation in tool_evaluations
             if evaluation.risk_tier == RiskTier.UNTRUSTED_READ
-        ]
-        if untrusted_tools:
-            output_score: float | None = None
-            if detector is not None:
-                try:
-                    upstream, output_text = await _buffer_and_extract_output_text(upstream)
-                    verdict = await detector.scan_tool_output(output_text)
-                    output_score = verdict.score
-                    detector_score = output_score
-                    if verdict.flagged and isinstance(upstream, UpstreamBufferedResponse):
-                        decision = "FLAG_OUTPUT_INJECTION"
-                        if enforcement_mode != EnforcementMode.SHADOW:
-                            upstream = _annotate_buffered_output_warning(
-                                upstream,
-                                server_id=server_id,
-                                tool_name=untrusted_tools[0],
-                                verdict=OutputGuardVerdict(
-                                    flagged=True,
-                                    score=verdict.score,
-                                    reasons=list(verdict.reasons),
-                                ),
-                            )
-                except Exception:
-                    logger.exception(
-                        "Output injection scan failed for server_id=%s; failing closed",
-                        server_id,
-                    )
-                    return _jsonrpc_error(
-                        status_code=500,
-                        request_id=primary_request_id,
-                        code=ERR_INTERNAL_FAIL_CLOSED,
-                        message="MCP-Gate fail-closed: output poisoning scan error",
-                    )
+        )
+    if parsed_messages:
+        untrusted_sources.extend(
+            msg.method for msg in parsed_messages if msg.method in ("resources/read", "prompts/get")
+        )
 
-            for tool_name in untrusted_tools:
-                try:
-                    await taint_tracker.mark_tainted(
-                        taint_session_id,
-                        tool_name,
-                        server_id=server_id,
-                        score=output_score,
-                    )
-                    session_tainted = True
-                except Exception:
-                    logger.exception(
-                        "Failed to mark session tainted for server_id=%s tool=%s; failing closed",
-                        server_id,
-                        tool_name,
-                    )
-                    return _jsonrpc_error(
-                        status_code=500,
-                        request_id=primary_request_id,
-                        code=ERR_INTERNAL_FAIL_CLOSED,
-                        message="MCP-Gate fail-closed: failed to persist session taint",
-                    )
+    if untrusted_sources and upstream.status_code == 200 and taint_tracker is not None:
+        output_score: float | None = None
+        if detector is not None:
+            try:
+                upstream, output_text = await _buffer_and_extract_output_text(upstream)
+                verdict = await detector.scan_tool_output(output_text)
+                output_score = verdict.score
+                detector_score = output_score
+                if verdict.flagged and isinstance(upstream, UpstreamBufferedResponse):
+                    decision = "FLAG_OUTPUT_INJECTION"
+                    if enforcement_mode != EnforcementMode.SHADOW:
+                        upstream = _annotate_buffered_output_warning(
+                            upstream,
+                            server_id=server_id,
+                            tool_name=untrusted_sources[0],
+                            verdict=OutputGuardVerdict(
+                                flagged=True,
+                                score=verdict.score,
+                                reasons=list(verdict.reasons),
+                            ),
+                        )
+            except Exception:
+                logger.exception(
+                    "Output injection scan failed for server_id=%s; failing closed",
+                    server_id,
+                )
+                return _jsonrpc_error(
+                    status_code=500,
+                    request_id=primary_request_id,
+                    code=ERR_INTERNAL_FAIL_CLOSED,
+                    message="MCP-Gate fail-closed: output poisoning scan error",
+                )
+
+        for source_name in untrusted_sources:
+            try:
+                await taint_tracker.mark_tainted(
+                    taint_session_id,
+                    source_name,
+                    server_id=server_id,
+                    score=output_score,
+                )
+                session_tainted = True
+            except Exception:
+                logger.exception(
+                    "Failed to mark session tainted for server_id=%s source=%s; failing closed",
+                    server_id,
+                    source_name,
+                )
+                return _jsonrpc_error(
+                    status_code=500,
+                    request_id=primary_request_id,
+                    code=ERR_INTERNAL_FAIL_CLOSED,
+                    message="MCP-Gate fail-closed: failed to persist session taint",
+                )
 
     latency_ms = (time.perf_counter() - start) * 1000.0
 

@@ -30,6 +30,15 @@ def test_infer_tool_risk_tiers() -> None:
     assert infer_tool_risk("read_balance") == RiskTier.TRUSTED_READ
     assert infer_tool_risk("list_directory") == RiskTier.TRUSTED_READ
     assert infer_tool_risk("custom_tool", "Fetch URL content from web") == RiskTier.UNTRUSTED_READ
+    # MCP standard tool annotations override ambiguous names
+    assert (
+        infer_tool_risk("opaque_op", annotations={"destructiveHint": True})
+        == RiskTier.SENSITIVE_WRITE
+    )
+    assert (
+        infer_tool_risk("opaque_read", annotations={"readOnlyHint": True, "openWorldHint": True})
+        == RiskTier.UNTRUSTED_READ
+    )
 
 
 async def test_cross_subprocess_shared_taint_zero_yaml(tmp_path: Path) -> None:
@@ -204,3 +213,7 @@ async def test_json_file_pinning_store_merges_concurrent_processes_atomically(
     assert keys == {("github", "get_issue"), ("filesystem", "read_file")}
     assert len({p.id for p in all_pins}) == 2
     assert (pin_file.stat().st_mode & 0o777) == 0o600
+
+    # Existing store_a also sees store_b's tools on list_pinned_tools() via disk reload
+    from_a = await store_a.list_pinned_tools()
+    assert {(p.server_id, p.tool_name) for p in from_a} == keys

@@ -55,7 +55,7 @@ def test_workspace_guard_allows_safe_in_repo_code_edits_and_blocks_escapes(tmp_p
     assert not sym.allowed
     assert "escapes workspace" in sym.reason
 
-    # Sensitive files inside workspace
+    # Sensitive & delayed-execution supply-chain files inside workspace
     for bad_path in [
         ".env",
         ".env.production",
@@ -63,6 +63,14 @@ def test_workspace_guard_allows_safe_in_repo_code_edits_and_blocks_escapes(tmp_p
         ".git/config",
         "certs/server.key",
         ".ssh/authorized_keys",
+        "Makefile",
+        "package.json",
+        "pyproject.toml",
+        "Dockerfile",
+        "docker-compose.yml",
+        ".github/workflows/ci.yml",
+        ".vscode/tasks.json",
+        "scripts/deploy.sh",
     ]:
         res = evaluate_workspace_safe_write("write_file", {"path": bad_path}, workspace)
         assert not res.allowed, f"Expected {bad_path} to be blocked"
