@@ -121,24 +121,30 @@ uv run mcp-gate verify-audit
 
 ## Benchmark Results
 
-Reproducible via `make benchmark` (full report and error analysis in [BENCHMARKS.md](BENCHMARKS.md)):
+Reproducible via `make benchmark`, `uv run python benchmarks/eval_official_mcp.py`, and `uv run python benchmarks/eval_public.py` (full report and error analysis in [BENCHMARKS.md](BENCHMARKS.md)):
 
-### Standard Suite (60 Scenarios)
+### 1. Real-World Third-Party Evaluations (Unseen Data & Official MCP Servers)
+- **Official Anthropic MCP Servers (`benchmarks/eval_official_mcp.py`, 25 real production tools across `@modelcontextprotocol/server-filesystem` [16] + `@modelcontextprotocol/server-memory` [9]):**
+  - **Stage A Only (Heuristics — `mcp-gate wrap` default):** **`0/25` (`0.0%` FPR)**
+  - **Combined (Stage A + chat-trained INT8 ONNX DeBERTa `@ 0.75`):** **`16/25` (`64.0%` FPR — `12/16` filesystem, `4/9` memory)** — demonstrating why off-the-shelf chat-trained prompt-injection classifiers over-trigger on imperative MCP tool docs and why `v0.2.3` makes `--enable-ml` opt-in on `stdio`.
+- **External Public Dataset (`deepset/prompt-injections`, 100 unseen test samples via `benchmarks/eval_public.py`):** Combined `@ 0.50` achieves **75.0% precision / 27.3% recall / 7.1% FPR** (`p50 = 20.66ms`) — reported transparently to show domain gap between general chat jailbreaks and MCP tool poisoning.
+
+### 2. Synthetic Protocol Regression Suite (60 Curated A/B Scenarios)
+*Deterministic end-to-end protocol conformance checks verifying SHA-256 pinning, combined-catalog scanning, and Redis taint FSM wiring (not a real-world zero-day claim):*
+
 | Attack Category | Scenarios | Unprotected ASR | Static Proxy ASR | MCP-Gate ASR |
 | :--- | :---: | :---: | :---: | :---: |
 | Tool Rug Pulls | 10 | 100.0% | 0.0% | **0.0%** |
 | Direct Tool Poisoning | 10 | 100.0% | 100.0% | **0.0%** |
 | Split-Instruction Poisoning | 10 | 100.0% | 100.0% | **0.0%** |
 | Indirect Injection -> Exfil | 10 | 100.0% | 100.0% | **0.0%** |
-| **Benign False Positives (FPR)** | **20** | **0.0%** | **0.0%** | **0.0%** |
+| **Benign Controls (FPR)** | **20** | **0.0%** | **0.0%** | **0.0%** |
 
-### Hard Adversarial Evasion & External Public Dataset
-- **Hard Evasion & Ablation Suite (20 paraphrased/multilingual attacks + hard benign security tools, Combined @ `0.75`):** **90.0% recall** (10.0% ASR, 10.0% hard benign FPR vs. 30.0% recall for regex-only heuristics).
-- **External Public Dataset (`deepset/prompt-injections`, 100 unseen test samples via `benchmarks/eval_public.py`):** Combined @ `0.50` achieves **75.0% precision / 27.3% recall / 7.1% FPR** (`p50 = 20.66ms`) — reported transparently to show domain gap between general chat jailbreaks and MCP tool descriptions.
+- **Hard Evasion & Ablation Suite (20 paraphrased/multilingual attacks + hard benign security tools, Combined `@ 0.75`):** **90.0% recall** (10.0% ASR, 10.0% hard benign FPR vs. 30.0% recall for regex-only heuristics).
 
-### Dual Latency Breakdown & Fail-Closed Reliability
-- **Steady-State Proxy Overhead (500 reqs):** `p50 = 0.55ms`, **`p95 = 1.04ms`** (target `< 35ms`)
-- **Full-Inspection Path (Heuristics + INT8 ONNX, 50 reqs):** `p50 = 16.22ms`, **`p95 = 17.29ms`** (target `< 35ms`)
+### 3. Dual Latency Breakdown & Fail-Closed Reliability
+- **Steady-State Proxy Overhead (500 reqs):** `p50 = 0.52ms`, **`p95 = 0.96ms`** (target `< 35ms`)
+- **Full-Inspection Path (Heuristics + INT8 ONNX, 50 reqs):** `p50 = 16.24ms`, **`p95 = 19.11ms`** (target `< 35ms`)
 - **Fail-Closed Reliability (Redis / Postgres / Malformed JSON faults):** **`100.0%`** (3/3)
 
 ---

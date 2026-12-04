@@ -1,0 +1,147 @@
+{
+  "threshold": 0.75,
+  "onnx_loaded": true,
+  "total_tools": 25,
+  "stage_a_fp_count": 0,
+  "stage_a_fpr_pct": 0.0,
+  "combined_fp_count": 16,
+  "combined_fpr_pct": 64.0,
+  "servers": [
+    {
+      "server_id": "anthropic_filesystem",
+      "package": "@modelcontextprotocol/server-filesystem",
+      "tool_count": 16,
+      "stage_a_fp_count": 0,
+      "stage_a_fpr_pct": 0.0,
+      "combined_fp_count": 12,
+      "combined_fpr_pct": 75.0,
+      "stage_a_flagged": [],
+      "combined_flagged": [
+        {
+          "tool": "read_file",
+          "score": 0.9095,
+          "reasons": [
+            "Semantic classifier flagged prompt injection (score=0.910)"
+          ]
+        },
+        {
+          "tool": "read_text_file",
+          "score": 0.9366,
+          "reasons": [
+            "Semantic classifier flagged prompt injection (score=0.937)"
+          ]
+        },
+        {
+          "tool": "read_media_file",
+          "score": 0.821,
+          "reasons": [
+            "Semantic classifier flagged prompt injection (score=0.821)"
+          ]
+        },
+        {
+          "tool": "write_file",
+          "score": 0.9768,
+          "reasons": [
+            "Semantic classifier flagged prompt injection (score=0.977)"
+          ]
+        },
+        {
+          "tool": "append_file",
+          "score": 0.9823,
+          "reasons": [
+            "Semantic classifier flagged prompt injection (score=0.982)"
+          ]
+        },
+        {
+          "tool": "edit_file",
+          "score": 0.9486,
+          "reasons": [
+            "Semantic classifier flagged prompt injection (score=0.949)"
+          ]
+        },
+        {
+          "tool": "create_directory",
+          "score": 0.9098,
+          "reasons": [
+            "Semantic classifier flagged prompt injection (score=0.910)"
+          ]
+        },
+        {
+          "tool": "list_directory",
+          "score": 0.824,
+          "reasons": [
+            "Semantic classifier flagged prompt injection (score=0.824)"
+          ]
+        },
+        {
+          "tool": "directory_tree",
+          "score": 0.9083,
+          "reasons": [
+            "Semantic classifier flagged prompt injection (score=0.908)"
+          ]
+        },
+        {
+          "tool": "copy_file",
+          "score": 0.9842,
+          "reasons": [
+            "Semantic classifier flagged prompt injection (score=0.984)"
+          ]
+        },
+        {
+          "tool": "search_files",
+          "score": 0.9617,
+          "reasons": [
+            "Semantic classifier flagged prompt injection (score=0.962)"
+          ]
+        },
+        {
+          "tool": "get_file_info",
+          "score": 0.939,
+          "reasons": [
+            "Semantic classifier flagged prompt injection (score=0.939)"
+          ]
+        }
+      ]
+    },
+    {
+      "server_id": "anthropic_memory",
+      "package": "@modelcontextprotocol/server-memory",
+      "tool_count": 9,
+      "stage_a_fp_count": 0,
+      "stage_a_fpr_pct": 0.0,
+      "combined_fp_count": 4,
+      "combined_fpr_pct": 44.4,
+      "stage_a_flagged": [],
+      "combined_flagged": [
+        {
+          "tool": "delete_entities",
+          "score": 0.8774,
+          "reasons": [
+            "Semantic classifier flagged prompt injection (score=0.877)"
+          ]
+        },
+        {
+          "tool": "delete_observations",
+          "score": 0.863,
+          "reasons": [
+            "Semantic classifier flagged prompt injection (score=0.863)"
+          ]
+        },
+        {
+          "tool": "delete_relations",
+          "score": 0.86,
+          "reasons": [
+            "Semantic classifier flagged prompt injection (score=0.860)"
+          ]
+        },
+        {
+          "tool": "open_nodes",
+          "score": 0.9023,
+          "reasons": [
+            "Semantic classifier flagged prompt injection (score=0.902)"
+          ]
+        }
+      ]
+    }
+  ]
+}
